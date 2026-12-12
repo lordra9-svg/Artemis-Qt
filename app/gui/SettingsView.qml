@@ -595,6 +595,11 @@ Flickable {
                                                 bottom: 10.0
                                                 top: 500.0
                                                 decimals: 2
+                                                // The accepted value is parsed with JavaScript's
+                                                // parseFloat, which only understands a dot. A
+                                                // locale-aware validator rejects "59.94" and accepts
+                                                // "59,94" (which then parses as 59).
+                                                locale: "C"
                                             }
 
                                         onTextChanged: {
