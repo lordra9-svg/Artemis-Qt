@@ -271,7 +271,8 @@ void SdlInputHandler::setWindow(SDL_Window *window)
     // Media transport keys (play/pause, stop, next/prev) and the volume keys are
     // HID consumer-control usages. Windows delivers them as WM_APPCOMMAND, not
     // WM_KEYDOWN, so SDL never produces a key event for them. Capture the message
-    // and forward the equivalent VK_MEDIA_*/VK_VOLUME_* code to the host.
+    // and forward the equivalent VK_MEDIA_*/VK_VOLUME_* code while system keys are
+    // captured. The hook cannot suppress Windows' own handling.
     SDL_SetWindowsMessageHook(windowsMessageHook, this);
 #endif
 }
@@ -288,9 +289,11 @@ void SdlInputHandler::windowsMessageHook(void* userdata, void* hWnd, unsigned in
 
     auto me = reinterpret_cast<SdlInputHandler*>(userdata);
 
-    // Only forward while input is being sent to the host, so the client's local
-    // media keys keep working once capture is released.
-    if (me == nullptr || !me->isCaptureActive()) {
+    // Only forward while system keys are captured, matching the media-key policy
+    // in keyboard.cpp: with capture off the client OS keeps these keys. SDL's hook
+    // is observe-only, so Windows may still act on the key locally too; that is
+    // limited to the case where the user asked the host to receive these keys.
+    if (me == nullptr || !me->isSystemKeyCaptureActive()) {
         return;
     }
 
