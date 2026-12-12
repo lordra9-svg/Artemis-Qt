@@ -321,10 +321,20 @@ int main(int argc, char *argv[])
     QCoreApplication::setOrganizationDomain("artemisdesktop.com");
     QCoreApplication::setApplicationName("Artemis");
 
-    if (QFile(QDir::currentPath() + "/portable.dat").exists()) {
+    // A portable package puts portable.dat beside the executable, but the working
+    // directory depends on how the app was started (shortcut, taskbar, "run as
+    // administrator"). Detect it next to the executable and make that directory the
+    // working directory, so QSettings and Path::initialize(true) agree on one place.
+#ifdef Q_OS_WIN32
+    const QString portableDir = QCoreApplication::applicationDirPath();
+#else
+    const QString portableDir = QDir::currentPath();
+#endif
+    if (QFile(portableDir + "/portable.dat").exists()) {
+        QDir::setCurrent(portableDir);
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir::currentPath());
-        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, QDir::currentPath());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, portableDir);
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, portableDir);
 
         // Initialize paths for portable mode
         Path::initialize(true);
