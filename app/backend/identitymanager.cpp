@@ -67,7 +67,9 @@ void IdentityManager::createCredentials(QSettings& settings)
 
     X509_set_pubkey(cert, pk);
 
-    X509_NAME* name = X509_get_subject_name(cert);
+    // OpenSSL 4 returns const here; the certificate is mutable and the name is
+    // modified below, so the single const_cast matches the API's intent.
+    X509_NAME* name = const_cast<X509_NAME*>(X509_get_subject_name(cert));
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                reinterpret_cast<unsigned char *>(const_cast<char*>("NVIDIA GameStream Client")),
                                -1, -1, 0);

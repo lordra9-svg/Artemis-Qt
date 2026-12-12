@@ -9,6 +9,22 @@
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 
+namespace {
+
+// ASN1_STRING_get_length() arrived in OpenSSL 4.1; the old int accessor is
+// deprecated there but remains the only one on earlier releases.
+int asn1StringLength(const ASN1_STRING *value)
+{
+#if defined(OPENSSL_VERSION_MAJOR) && \
+    (OPENSSL_VERSION_MAJOR > 4 || (OPENSSL_VERSION_MAJOR == 4 && OPENSSL_VERSION_MINOR >= 1))
+    return static_cast<int>(ASN1_STRING_get_length(value));
+#else
+    return ASN1_STRING_length(value);
+#endif
+}
+
+}  // namespace
+
 #define REQUEST_TIMEOUT_MS 5000
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
@@ -124,7 +140,9 @@ NvPairingManager::getSignatureFromPemCert(const QByteArray& certificate)
     X509_get0_signature(&asnSignature, NULL, cert);
 #endif
 
-    QByteArray signature(reinterpret_cast<char*>(asnSignature->data), asnSignature->length);
+    // ASN1_STRING is opaque in OpenSSL 4; these accessors work back to 1.1.0.
+    QByteArray signature(reinterpret_cast<const char*>(ASN1_STRING_get0_data(asnSignature)),
+                         asn1StringLength(asnSignature));
 
     X509_free(cert);
 
@@ -278,7 +296,8 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
 #endif
 
     challengeResponse.append(challengeResponseData.data() + hashLength, 16);
-    challengeResponse.append(reinterpret_cast<char*>(asnSignature->data), asnSignature->length);
+    challengeResponse.append(reinterpret_cast<const char*>(ASN1_STRING_get0_data(asnSignature)),
+                             asn1StringLength(asnSignature));
     challengeResponse.append(clientSecretData);
 
     QByteArray paddedHash = QCryptographicHash::hash(challengeResponse, hashAlgo);
