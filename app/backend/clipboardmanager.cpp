@@ -13,6 +13,22 @@
 // Matches Android CLIPBOARD_IDENTIFIER constant
 const QString ClipboardManager::CLIPBOARD_IDENTIFIER = "artemis_qt_clipboard_sync";
 
+namespace {
+// The polling thread updates these fields under NvComputer::lock; snapshot them
+// together so a transfer never mixes a new address with an old port.
+struct Endpoint {
+    NvAddress address;
+    uint16_t httpsPort;
+    QSslCertificate serverCert;
+};
+
+Endpoint endpointOf(NvComputer *computer)
+{
+    QReadLocker locker {&computer->lock};
+    return {computer->activeAddress, computer->activeHttpsPort, computer->serverCert};
+}
+}  // namespace
+
 // Static instance for singleton pattern
 ClipboardManager* ClipboardManager::s_instance = nullptr;
 
@@ -379,8 +395,13 @@ bool ClipboardManager::sendClipboardToServer(const QString &content)
     emit clipboardSyncStarted();
     m_syncInProgress = true;
 
-    // Use the new NvHTTP clipboard method
-    bool success = m_http->sendClipboardContent(content);
+    // On Linux the session's NvHTTP lives on the streaming thread, which runs no Qt
+    // event loop, while uploads are triggered from the GUI thread. A cross-thread
+    // QNetworkAccessManager never gets its sslErrors handled and the TLS handshake
+    // fails, so use a client owned by the calling thread.
+    const auto endpoint = endpointOf(m_computer);
+    NvHTTP http(endpoint.address, endpoint.httpsPort, endpoint.serverCert);
+    bool success = http.sendClipboardContent(content);
     
     m_syncInProgress = false;
     
@@ -410,8 +431,10 @@ QString ClipboardManager::getClipboardFromServer()
     emit clipboardSyncStarted();
     m_syncInProgress = true;
 
-    // Use the new NvHTTP clipboard method
-    QString content = m_http->getClipboardContent();
+    // Same thread affinity issue as in sendClipboardToServer()
+    const auto endpoint = endpointOf(m_computer);
+    NvHTTP http(endpoint.address, endpoint.httpsPort, endpoint.serverCert);
+    QString content = http.getClipboardContent();
     
     m_syncInProgress = false;
     
