@@ -201,6 +201,13 @@ private:
     static
     Uint32 dragTimerCallback(Uint32 interval, void* param);
 
+#ifdef Q_OS_WIN32
+    // WM_APPCOMMAND delivers the consumer-control media/volume keys, which have
+    // no SDL key event; the hook forwards them as virtual-key presses.
+    static
+    void windowsMessageHook(void* userdata, void* hWnd, unsigned int message, Uint64 wParam, Sint64 lParam);
+#endif
+
     SDL_Window* m_Window;
     bool m_MultiController;
     bool m_GamepadMouse;

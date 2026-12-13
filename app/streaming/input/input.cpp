@@ -9,6 +9,11 @@
 #include <QDir>
 #include <QGuiApplication>
 
+#ifdef Q_OS_WIN32
+// WM_APPCOMMAND and the APPCOMMAND_* consumer-control usages
+#include <windows.h>
+#endif
+
 SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight)
     : m_MultiController(prefs.multiController),
       m_GamepadMouse(prefs.gamepadMouse),
@@ -206,6 +211,11 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 
 SdlInputHandler::~SdlInputHandler()
 {
+#ifdef Q_OS_WIN32
+    // The message hook captures `this`, so clear it before we are destroyed.
+    SDL_SetWindowsMessageHook(nullptr, nullptr);
+#endif
+
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (m_GamepadState[i].mouseEmulationTimer != 0) {
             Session::get()->notifyMouseEmulationMode(false);
@@ -256,7 +266,75 @@ SdlInputHandler::~SdlInputHandler()
 void SdlInputHandler::setWindow(SDL_Window *window)
 {
     m_Window = window;
+
+#ifdef Q_OS_WIN32
+    // Media transport keys (play/pause, stop, next/prev) and the volume keys are
+    // HID consumer-control usages. Windows delivers them as WM_APPCOMMAND, not
+    // WM_KEYDOWN, so SDL never produces a key event for them. Capture the message
+    // and forward the equivalent VK_MEDIA_*/VK_VOLUME_* code while system keys are
+    // captured. The hook cannot suppress Windows' own handling.
+    SDL_SetWindowsMessageHook(windowsMessageHook, this);
+#endif
 }
+
+#ifdef Q_OS_WIN32
+void SdlInputHandler::windowsMessageHook(void* userdata, void* hWnd, unsigned int message, Uint64 wParam, Sint64 lParam)
+{
+    Q_UNUSED(hWnd);
+    Q_UNUSED(wParam);
+
+    if (message != WM_APPCOMMAND) {
+        return;
+    }
+
+    auto me = reinterpret_cast<SdlInputHandler*>(userdata);
+
+    // Only forward while system keys are captured, matching the media-key policy
+    // in keyboard.cpp: with capture off the client OS keeps these keys. SDL's hook
+    // is observe-only, so Windows may still act on the key locally too; that is
+    // limited to the case where the user asked the host to receive these keys.
+    if (me == nullptr || !me->isSystemKeyCaptureActive()) {
+        return;
+    }
+
+    short keyCode;
+    switch (GET_APPCOMMAND_LPARAM((LPARAM) lParam)) {
+    case APPCOMMAND_MEDIA_PLAY_PAUSE:
+    case APPCOMMAND_MEDIA_PLAY:
+    case APPCOMMAND_MEDIA_PAUSE:
+        keyCode = VK_MEDIA_PLAY_PAUSE;
+        break;
+    case APPCOMMAND_MEDIA_STOP:
+        keyCode = VK_MEDIA_STOP;
+        break;
+    case APPCOMMAND_MEDIA_NEXTTRACK:
+        keyCode = VK_MEDIA_NEXT_TRACK;
+        break;
+    case APPCOMMAND_MEDIA_PREVIOUSTRACK:
+        keyCode = VK_MEDIA_PREV_TRACK;
+        break;
+    case APPCOMMAND_VOLUME_MUTE:
+        keyCode = VK_VOLUME_MUTE;
+        break;
+    case APPCOMMAND_VOLUME_DOWN:
+        keyCode = VK_VOLUME_DOWN;
+        break;
+    case APPCOMMAND_VOLUME_UP:
+        keyCode = VK_VOLUME_UP;
+        break;
+    default:
+        // Not a key we forward; leave it for Windows.
+        return;
+    }
+
+    // WM_APPCOMMAND is a single event with no key-up, so synthesize both. The
+    // extended flag plus the non-normalized flag make the host inject the VK
+    // directly instead of reinterpreting it against its keyboard layout.
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Forwarding WM_APPCOMMAND media key: 0x%x", keyCode);
+    LiSendKeyboardEvent2(0x8000 | keyCode, KEY_ACTION_DOWN, 0, SS_KBE_FLAG_NON_NORMALIZED);
+    LiSendKeyboardEvent2(0x8000 | keyCode, KEY_ACTION_UP, 0, SS_KBE_FLAG_NON_NORMALIZED);
+}
+#endif
 
 void SdlInputHandler::raiseAllKeys()
 {
