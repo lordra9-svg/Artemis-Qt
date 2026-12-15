@@ -2438,6 +2438,13 @@ void Session::execInternal()
                 // As of SDL 2.0.12, SDL_RecreateWindow() doesn't carry over mouse capture
                 // or mouse hiding state to the new window. By capturing after the decoder
                 // is set up, this ensures the window re-creation is already done.
+#ifdef Q_OS_WIN32
+                // SDL_CreateRenderer() may recreate the native window when it
+                // switches to the OpenGL renderer. Refresh the WM_APPCOMMAND
+                // subclass on the current HWND after every decoder creation.
+                m_InputHandler->setWindow(m_Window);
+#endif
+
                 if (needsPostDecoderCreationCapture) {
                     m_InputHandler->setCaptureActive(true);
                     needsPostDecoderCreationCapture = false;
