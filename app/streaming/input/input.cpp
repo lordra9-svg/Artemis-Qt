@@ -29,6 +29,13 @@ namespace {
     if (it == s_windowSubclasses.end()) {
       return DefWindowProcW(hwnd, message, wParam, lParam);
     }
+    if (message == WM_NCDESTROY) {
+      // Drop the registration before the HWND can be recycled, while still
+      // letting the original window procedure handle the destroy message.
+      WNDPROC originalProc = it->second.originalProc;
+      s_windowSubclasses.erase(it);
+      return CallWindowProcW(originalProc, hwnd, message, wParam, lParam);
+    }
     if (message == WM_APPCOMMAND && it->second.handler->handleWindowsAppCommand(static_cast<qintptr>(lParam))) {
       // Consumed: do not let DefWindowProc perform the local media/volume action.
       return 0;
