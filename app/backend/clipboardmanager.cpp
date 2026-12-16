@@ -116,18 +116,13 @@ void ClipboardManager::setConnection(NvComputer *computer, NvHTTP *http)
 quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *http)
 {
     QMutexLocker writeLocker(&m_clipboardWriteMutex);
-    const QString currentClipboard = m_clipboard ? m_clipboard->text() : QString();
     bool wasConnected;
     bool connected;
     quint64 generation;
     {
         QMutexLocker locker(&m_stateMutex);
         wasConnected = m_connected;
-        const QString preservedRemote = (!m_lastReceivedContent.isEmpty() && currentClipboard == m_lastReceivedContent)
-            ? m_lastReceivedContent
-            : QString();
         resetSyncStateLocked();
-        m_lastReceivedContent = preservedRemote;
         m_syncInProgress = false;
         m_computer = computer;
         m_http = http;
@@ -157,8 +152,10 @@ quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *htt
 
 void ClipboardManager::resetSyncStateLocked()
 {
+    // Keep m_lastReceivedContent: while that host-sourced text is still on the
+    // device clipboard, the new session must not upload it. Clipboard-change
+    // handling clears it on the GUI thread once the clipboard no longer matches.
     m_lastSentContent.clear();
-    m_lastReceivedContent.clear();
     m_ownContentHashes.clear();
 }
 
@@ -396,17 +393,25 @@ void ClipboardManager::onClipboardChanged()
 
 QString ClipboardManager::getClipboardContent(bool force)
 {
-    if (!m_clipboard->mimeData()) {
-        return QString();
-    }
-
     const QMimeData *mimeData = m_clipboard->mimeData();
-    if (!mimeData->hasText()) {
+    const QString rawText = (mimeData && mimeData->hasText()) ? mimeData->text() : QString();
+
+    // Drop the preserved remote-origin value as soon as the clipboard no longer
+    // holds that text, including empty, image-only, or oversized replacements.
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (!m_lastReceivedContent.isEmpty() &&
+            (!mimeData || !mimeData->hasText() || rawText != m_lastReceivedContent)) {
+            m_lastReceivedContent.clear();
+        }
+    }
+
+    if (!mimeData || !mimeData->hasText()) {
         return QString();
     }
 
-    QString text = mimeData->text();
-    
+    QString text = rawText;
+
     // Check size limit
     if (text.size() > m_maxClipboardSize) {
         qWarning() << "ClipboardManager: Clipboard content too large:" << text.size() << "bytes";
