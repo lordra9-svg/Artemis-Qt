@@ -117,6 +117,7 @@ private:
     // Settings management
     void loadSettings();
     void resetSyncStateLocked();
+    void refreshClipboardProvenance();
     
     // Core clipboard operations (matches Android implementation)
     QString getClipboardContent(bool force = false);

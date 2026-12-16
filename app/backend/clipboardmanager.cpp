@@ -152,11 +152,24 @@ quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *htt
 
 void ClipboardManager::resetSyncStateLocked()
 {
-    // Keep m_lastReceivedContent: while that host-sourced text is still on the
-    // device clipboard, the new session must not upload it. Clipboard-change
-    // handling clears it on the GUI thread once the clipboard no longer matches.
-    m_lastSentContent.clear();
+    // Keep m_lastReceivedContent/m_lastSentContent: while that text is still on
+    // the device clipboard, the new session must not upload it again. Clipboard-
+    // change handling clears them on the GUI thread once the clipboard differs.
     m_ownContentHashes.clear();
+}
+
+void ClipboardManager::refreshClipboardProvenance()
+{
+    const QMimeData *mimeData = m_clipboard->mimeData();
+    const QString rawText = (mimeData && mimeData->hasText()) ? mimeData->text() : QString();
+    const bool hasText = mimeData && mimeData->hasText();
+    QMutexLocker locker(&m_stateMutex);
+    if (!m_lastReceivedContent.isEmpty() && (!hasText || rawText != m_lastReceivedContent)) {
+        m_lastReceivedContent.clear();
+    }
+    if (!m_lastSentContent.isEmpty() && (!hasText || rawText != m_lastSentContent)) {
+        m_lastSentContent.clear();
+    }
 }
 
 void ClipboardManager::disconnect()
@@ -373,6 +386,9 @@ bool ClipboardManager::shouldHideContent() const
 
 void ClipboardManager::onClipboardChanged()
 {
+    // Invalidate stale provenance even while a transfer is busy, so an
+    // intervening clipboard replacement is not missed.
+    refreshClipboardProvenance();
     {
         QMutexLocker locker(&m_stateMutex);
         if (m_syncInProgress) {
@@ -393,24 +409,13 @@ void ClipboardManager::onClipboardChanged()
 
 QString ClipboardManager::getClipboardContent(bool force)
 {
+    refreshClipboardProvenance();
     const QMimeData *mimeData = m_clipboard->mimeData();
-    const QString rawText = (mimeData && mimeData->hasText()) ? mimeData->text() : QString();
-
-    // Drop the preserved remote-origin value as soon as the clipboard no longer
-    // holds that text, including empty, image-only, or oversized replacements.
-    {
-        QMutexLocker locker(&m_stateMutex);
-        if (!m_lastReceivedContent.isEmpty() &&
-            (!mimeData || !mimeData->hasText() || rawText != m_lastReceivedContent)) {
-            m_lastReceivedContent.clear();
-        }
-    }
-
     if (!mimeData || !mimeData->hasText()) {
         return QString();
     }
 
-    QString text = rawText;
+    QString text = mimeData->text();
 
     // Check size limit
     if (text.size() > m_maxClipboardSize) {
@@ -469,12 +474,13 @@ bool ClipboardManager::isOwnClipboardChange(const QString &content)
 {
     QString hash = generateContentHash(content);
     QMutexLocker locker(&m_stateMutex);
-    if (m_ownContentHashes.contains(hash) || content == m_lastReceivedContent) {
+    if (m_ownContentHashes.contains(hash) || content == m_lastReceivedContent || content == m_lastSentContent) {
         return true;
     }
-    if (!m_lastReceivedContent.isEmpty()) {
-        // A different value is now on the clipboard; stop suppressing the old remote value.
+    if (!m_lastReceivedContent.isEmpty() || !m_lastSentContent.isEmpty()) {
+        // A different value is now on the clipboard; stop suppressing the old values.
         m_lastReceivedContent.clear();
+        m_lastSentContent.clear();
     }
     return false;
 }
@@ -527,6 +533,7 @@ bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 gen
             m_syncInProgress = false;
             if (success) {
                 markAsOwnContentLocked(content);
+                m_lastSentContent = content;
             }
         }
     }
