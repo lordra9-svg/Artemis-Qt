@@ -116,7 +116,7 @@ private slots:
 private:
     // Settings management
     void loadSettings();
-    void resetSyncStateLocked();
+    void resetSyncStateLocked(bool clear_local_history);
     void refreshClipboardProvenance();
     
     // Core clipboard operations (matches Android implementation)

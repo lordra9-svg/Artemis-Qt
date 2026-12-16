@@ -123,7 +123,10 @@ quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *htt
     {
         QMutexLocker locker(&m_stateMutex);
         wasConnected = m_connected;
-        resetSyncStateLocked();
+        // A live rebind keeps recent local-upload hashes so clipboard history
+        // restored after an intervening change is not auto-uploaded to the new
+        // host; ordinary teardown clears them in disconnect().
+        resetSyncStateLocked(false);
         m_syncInProgress = false;
         m_computer = computer;
         m_http = http;
@@ -151,12 +154,14 @@ quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *htt
     return generation;
 }
 
-void ClipboardManager::resetSyncStateLocked()
+void ClipboardManager::resetSyncStateLocked(bool clear_local_history)
 {
     // Keep remote provenance and the last host-sourced/uploaded text: while
     // that text is still on the device clipboard (or restored from clipboard
     // history after a live rebind), the new session must not upload it again.
-    m_ownContentHashes.clear();
+    if (clear_local_history) {
+        m_ownContentHashes.clear();
+    }
 }
 
 void ClipboardManager::refreshClipboardProvenance()
@@ -182,7 +187,7 @@ void ClipboardManager::disconnect()
         m_computer = nullptr;
         m_http = nullptr;
         m_syncInProgress = false;
-        resetSyncStateLocked();
+        resetSyncStateLocked(true);
         wasConnected = m_connected;
         m_connected = false;
         ++m_connectionGeneration;
@@ -209,7 +214,7 @@ void ClipboardManager::disconnectIfOwned(quint64 generation)
         m_computer = nullptr;
         m_http = nullptr;
         m_syncInProgress = false;
-        resetSyncStateLocked();
+        resetSyncStateLocked(true);
         wasConnected = m_connected;
         m_connected = false;
         ++m_connectionGeneration;
@@ -502,7 +507,8 @@ bool ClipboardManager::isOwnClipboardChange(const QString &content)
 
 void ClipboardManager::markAsOwnContentLocked(const QString &content)
 {
-    QString hash = generateContentHash(content);
+    const QString hash = generateContentHash(content);
+    m_ownContentHashes.removeAll(hash);
     m_ownContentHashes.append(hash);
 
     // Keep only last 10 hashes to prevent memory growth
