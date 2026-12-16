@@ -284,15 +284,16 @@ bool ClipboardManager::getClipboard()
 
     QString clipboardContent = getClipboardFromServer(generation);
     if (!clipboardContent.isNull()) {
-        bool current;
-        {
-            QMutexLocker locker(&m_stateMutex);
-            current = (generation == m_connectionGeneration);
-        }
-        if (!current) {
+        if (!setClipboardContent(clipboardContent, generation)) {
             return false;
         }
-        setClipboardContent(clipboardContent, generation);
+        emit clipboardSyncCompleted();
+
+        if (m_showToast) {
+            emit showToast("Clipboard downloaded from server");
+        }
+
+        qDebug() << "ClipboardManager: Successfully received clipboard from server";
         return true;
     }
 
@@ -442,17 +443,17 @@ QString ClipboardManager::getClipboardContent(bool force)
     return text;
 }
 
-void ClipboardManager::setClipboardContent(const QString &content, quint64 generation)
+bool ClipboardManager::setClipboardContent(const QString &content, quint64 generation)
 {
     if (content.isEmpty()) {
-        return;
+        return false;
     }
 
     QMutexLocker writeLocker(&m_clipboardWriteMutex);
     {
         QMutexLocker locker(&m_stateMutex);
         if (generation != m_connectionGeneration) {
-            return;
+            return false;
         }
         m_syncInProgress = true;
         markAsOwnContentLocked(content);
@@ -479,6 +480,7 @@ void ClipboardManager::setClipboardContent(const QString &content, quint64 gener
     }
 
     qDebug() << "ClipboardManager: Set clipboard content (" << content.size() << " chars)";
+    return true;
 }
 
 bool ClipboardManager::isRemoteClipboardContent(const QString &content)
@@ -579,13 +581,16 @@ bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 gen
     if (current) {
         QMutexLocker locker(&m_stateMutex);
         if (generation == m_connectionGeneration) {
-            if (success && clipboardMatches) {
+            if (success) {
+                // Record the successful upload in duplicate-suppression history
+                // regardless of what the clipboard holds now; only mark it as the
+                // current value when it is still on the clipboard.
                 markAsOwnContentLocked(content);
-                m_lastSentContent = content;
-            } else if (success && m_lastSentContent == content) {
-                // The clipboard changed while the upload was in flight; do not retain
-                // provenance for text no longer on the clipboard.
-                m_lastSentContent.clear();
+                if (clipboardMatches) {
+                    m_lastSentContent = content;
+                } else if (m_lastSentContent == content) {
+                    m_lastSentContent.clear();
+                }
             }
         } else {
             current = false;
@@ -647,13 +652,6 @@ QString ClipboardManager::getClipboardFromServer(quint64 generation)
     }
 
     if (!content.isEmpty()) {
-        emit clipboardSyncCompleted();
-
-        if (m_showToast) {
-            emit showToast("Clipboard downloaded from server");
-        }
-
-        qDebug() << "ClipboardManager: Successfully received clipboard from server";
         return content;
     } else {
         emit clipboardSyncFailed("Failed to get clipboard from server");

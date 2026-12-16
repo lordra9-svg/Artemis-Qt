@@ -37,8 +37,9 @@ namespace {
       return CallWindowProcW(originalProc, hwnd, message, wParam, lParam);
     }
     if (message == WM_APPCOMMAND && it->second.handler->handleWindowsAppCommand(static_cast<qintptr>(lParam))) {
-      // Consumed: do not let DefWindowProc perform the local media/volume action.
-      return 0;
+      // Consumed: bypass the original window procedure and return the documented
+      // handled result (TRUE) so Windows does not also perform the local action.
+      return TRUE;
     }
     return CallWindowProcW(it->second.originalProc, hwnd, message, wParam, lParam);
   }
@@ -305,7 +306,7 @@ void SdlInputHandler::setWindow(SDL_Window *window)
     // HID consumer-control usages. Windows delivers them as WM_APPCOMMAND, not
     // WM_KEYDOWN, so SDL never produces a key event for them. Subclass the SDL
     // window so we can forward the equivalent VK_MEDIA_*/VK_VOLUME_* code while
-    // system keys are captured and return 0 to stop Windows acting on it locally.
+    // system keys are captured and return TRUE to stop Windows acting on it locally.
     if (m_Window != nullptr) {
         SDL_SysWMinfo info;
         SDL_VERSION(&info.version);

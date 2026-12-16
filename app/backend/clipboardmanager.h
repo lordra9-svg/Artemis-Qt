@@ -121,7 +121,7 @@ private:
     
     // Core clipboard operations (matches Android implementation)
     QString getClipboardContent(bool force = false);
-    void setClipboardContent(const QString &content, quint64 generation);
+    bool setClipboardContent(const QString &content, quint64 generation);
     
     // Loop prevention (matches Android CLIPBOARD_IDENTIFIER logic)
     bool isRemoteClipboardContent(const QString &content);
