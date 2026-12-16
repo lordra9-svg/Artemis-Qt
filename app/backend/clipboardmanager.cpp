@@ -514,9 +514,9 @@ void ClipboardManager::markAsOwnContentLocked(const QString &content)
 void ClipboardManager::markAsRemoteContentLocked(const QString &content)
 {
     const QString hash = generateContentHash(content);
-    if (m_remoteContentHashes.contains(hash)) {
-        return;
-    }
+    // Move a re-received value to the newest position so the oldest-entry
+    // eviction policy keeps the most recently fetched host text protected.
+    m_remoteContentHashes.removeAll(hash);
     m_remoteContentHashes.append(hash);
 
     // Keep a bounded history so clipboard-history restores of recent
