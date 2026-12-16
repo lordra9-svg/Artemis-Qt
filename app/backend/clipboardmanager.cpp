@@ -153,9 +153,9 @@ quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *htt
 
 void ClipboardManager::resetSyncStateLocked()
 {
-    // Keep m_lastReceivedContent/m_lastSentContent: while that text is still on
-    // the device clipboard, the new session must not upload it again. Clipboard-
-    // change handling clears them on the GUI thread once the clipboard differs.
+    // Keep remote provenance and the last host-sourced/uploaded text: while
+    // that text is still on the device clipboard (or restored from clipboard
+    // history after a live rebind), the new session must not upload it again.
     m_ownContentHashes.clear();
 }
 
@@ -451,6 +451,7 @@ void ClipboardManager::setClipboardContent(const QString &content, quint64 gener
         }
         m_syncInProgress = true;
         markAsOwnContentLocked(content);
+        markAsRemoteContentLocked(content);
     }
 
     // Set clipboard content
@@ -477,15 +478,18 @@ void ClipboardManager::setClipboardContent(const QString &content, quint64 gener
 
 bool ClipboardManager::isRemoteClipboardContent(const QString &content)
 {
+    const QString hash = generateContentHash(content);
     QMutexLocker locker(&m_stateMutex);
-    return !m_lastReceivedContent.isEmpty() && content == m_lastReceivedContent;
+    return (!m_lastReceivedContent.isEmpty() && content == m_lastReceivedContent) ||
+           m_remoteContentHashes.contains(hash);
 }
 
 bool ClipboardManager::isOwnClipboardChange(const QString &content)
 {
     QString hash = generateContentHash(content);
     QMutexLocker locker(&m_stateMutex);
-    if (m_ownContentHashes.contains(hash) || content == m_lastReceivedContent || content == m_lastSentContent) {
+    if (m_ownContentHashes.contains(hash) || m_remoteContentHashes.contains(hash) ||
+        content == m_lastReceivedContent || content == m_lastSentContent) {
         return true;
     }
     if (!m_lastReceivedContent.isEmpty() || !m_lastSentContent.isEmpty()) {
@@ -504,6 +508,21 @@ void ClipboardManager::markAsOwnContentLocked(const QString &content)
     // Keep only last 10 hashes to prevent memory growth
     if (m_ownContentHashes.size() > 10) {
         m_ownContentHashes.removeFirst();
+    }
+}
+
+void ClipboardManager::markAsRemoteContentLocked(const QString &content)
+{
+    const QString hash = generateContentHash(content);
+    if (m_remoteContentHashes.contains(hash)) {
+        return;
+    }
+    m_remoteContentHashes.append(hash);
+
+    // Keep a bounded history so clipboard-history restores of recent
+    // host-sourced text are still recognized after a live rebind.
+    if (m_remoteContentHashes.size() > 32) {
+        m_remoteContentHashes.removeFirst();
     }
 }
 

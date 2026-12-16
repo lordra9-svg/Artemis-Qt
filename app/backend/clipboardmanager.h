@@ -127,6 +127,7 @@ private:
     bool isRemoteClipboardContent(const QString &content);
     bool isOwnClipboardChange(const QString &content);
     void markAsOwnContentLocked(const QString &content);
+    void markAsRemoteContentLocked(const QString &content);
     QString generateContentHash(const QString &content);
     
     // HTTP operations (matches Android NvHTTP methods)
@@ -160,6 +161,7 @@ private:
     QString m_lastSentContent;
     QString m_lastReceivedContent;
     QStringList m_ownContentHashes;
+    QStringList m_remoteContentHashes;
     bool m_syncInProgress;
     quint64 m_connectionGeneration {0};
     mutable QMutex m_stateMutex;
