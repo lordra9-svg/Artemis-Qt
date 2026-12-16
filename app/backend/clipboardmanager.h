@@ -124,6 +124,7 @@ private:
     void setClipboardContent(const QString &content, quint64 generation);
     
     // Loop prevention (matches Android CLIPBOARD_IDENTIFIER logic)
+    bool isRemoteClipboardContent(const QString &content);
     bool isOwnClipboardChange(const QString &content);
     void markAsOwnContentLocked(const QString &content);
     QString generateContentHash(const QString &content);

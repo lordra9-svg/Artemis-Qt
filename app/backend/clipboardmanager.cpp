@@ -9,6 +9,7 @@
 #include <QNetworkRequest>
 #include <QHttpMultiPart>
 #include <QCryptographicHash>
+#include <QThread>
 
 // Matches Android CLIPBOARD_IDENTIFIER constant
 const QString ClipboardManager::CLIPBOARD_IDENTIFIER = "artemis_qt_clipboard_sync";
@@ -428,6 +429,10 @@ QString ClipboardManager::getClipboardContent(bool force)
         qDebug() << "ClipboardManager: Ignoring own clipboard change";
         return QString();
     }
+    if (force && isRemoteClipboardContent(text)) {
+        qDebug() << "ClipboardManager: Refusing explicit upload of host-sourced clipboard text";
+        return QString();
+    }
 
     return text;
 }
@@ -468,6 +473,12 @@ void ClipboardManager::setClipboardContent(const QString &content, quint64 gener
     }
 
     qDebug() << "ClipboardManager: Set clipboard content (" << content.size() << " chars)";
+}
+
+bool ClipboardManager::isRemoteClipboardContent(const QString &content)
+{
+    QMutexLocker locker(&m_stateMutex);
+    return !m_lastReceivedContent.isEmpty() && content == m_lastReceivedContent;
 }
 
 bool ClipboardManager::isOwnClipboardChange(const QString &content)
@@ -531,10 +542,28 @@ bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 gen
         current = (generation == m_connectionGeneration);
         if (current) {
             m_syncInProgress = false;
-            if (success) {
+        }
+    }
+
+    bool clipboardMatches = false;
+    if (current && success && m_clipboard && QThread::currentThread() == m_clipboard->thread()) {
+        const QMimeData *mimeData = m_clipboard->mimeData();
+        clipboardMatches = mimeData && mimeData->hasText() && mimeData->text() == content;
+    }
+
+    if (current) {
+        QMutexLocker locker(&m_stateMutex);
+        if (generation == m_connectionGeneration) {
+            if (success && clipboardMatches) {
                 markAsOwnContentLocked(content);
                 m_lastSentContent = content;
+            } else if (success && m_lastSentContent == content) {
+                // The clipboard changed while the upload was in flight; do not retain
+                // provenance for text no longer on the clipboard.
+                m_lastSentContent.clear();
             }
+        } else {
+            current = false;
         }
     }
 
