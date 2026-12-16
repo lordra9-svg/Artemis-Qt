@@ -104,6 +104,7 @@ ClipboardManager* ClipboardManager::create(QQmlEngine *qmlEngine, QJSEngine *jsE
 
 void ClipboardManager::setConnection(NvComputer *computer, NvHTTP *http)
 {
+    resetSyncState();
     m_computer = computer;
     m_http = http;
     
@@ -127,11 +128,19 @@ void ClipboardManager::setConnection(NvComputer *computer, NvHTTP *http)
     }
 }
 
+void ClipboardManager::resetSyncState()
+{
+    m_lastSentContent.clear();
+    m_lastReceivedContent.clear();
+    m_ownContentHashes.clear();
+}
+
 void ClipboardManager::disconnect()
 {
     m_computer = nullptr;
     m_http = nullptr;
     m_syncInProgress = false;
+    resetSyncState();
     
     bool wasConnected = m_connected;
     m_connected = false;

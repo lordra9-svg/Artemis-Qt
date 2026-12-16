@@ -113,6 +113,7 @@ private slots:
 private:
     // Settings management
     void loadSettings();
+    void resetSyncState();
     
     // Core clipboard operations (matches Android implementation)
     QString getClipboardContent(bool force = false);
