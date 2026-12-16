@@ -115,6 +115,7 @@ void ClipboardManager::setConnection(NvComputer *computer, NvHTTP *http)
 
 quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *http)
 {
+    QMutexLocker writeLocker(&m_clipboardWriteMutex);
     bool wasConnected;
     bool connected;
     quint64 generation;
@@ -157,6 +158,7 @@ void ClipboardManager::resetSyncStateLocked()
 
 void ClipboardManager::disconnect()
 {
+    QMutexLocker writeLocker(&m_clipboardWriteMutex);
     bool wasConnected;
     {
         QMutexLocker locker(&m_stateMutex);
@@ -180,6 +182,7 @@ void ClipboardManager::disconnect()
 
 void ClipboardManager::disconnectIfOwned(quint64 generation)
 {
+    QMutexLocker writeLocker(&m_clipboardWriteMutex);
     bool wasConnected;
     {
         QMutexLocker locker(&m_stateMutex);
@@ -419,6 +422,7 @@ void ClipboardManager::setClipboardContent(const QString &content, quint64 gener
         return;
     }
 
+    QMutexLocker writeLocker(&m_clipboardWriteMutex);
     {
         QMutexLocker locker(&m_stateMutex);
         if (generation != m_connectionGeneration) {

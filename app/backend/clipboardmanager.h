@@ -161,6 +161,7 @@ private:
     bool m_syncInProgress;
     quint64 m_connectionGeneration {0};
     mutable QMutex m_stateMutex;
+    QMutex m_clipboardWriteMutex;
     
     // Static instance for singleton pattern
     static ClipboardManager* s_instance;
