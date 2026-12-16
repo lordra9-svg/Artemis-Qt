@@ -102,33 +102,53 @@ ClipboardManager* ClipboardManager::create(QQmlEngine *qmlEngine, QJSEngine *jsE
     return inst;
 }
 
+bool ClipboardManager::isConnected() const
+{
+    QMutexLocker locker(&m_stateMutex);
+    return m_connected;
+}
+
 void ClipboardManager::setConnection(NvComputer *computer, NvHTTP *http)
 {
-    resetSyncState();
-    m_computer = computer;
-    m_http = http;
-    
-    bool wasConnected = m_connected;
-    m_connected = (computer != nullptr && http != nullptr);
-    
-    if (wasConnected != m_connected) {
+    setSessionConnection(computer, http);
+}
+
+quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *http)
+{
+    bool wasConnected;
+    bool connected;
+    quint64 generation;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        wasConnected = m_connected;
+        resetSyncStateLocked();
+        m_computer = computer;
+        m_http = http;
+        connected = (computer != nullptr && http != nullptr);
+        m_connected = connected;
+        generation = ++m_connectionGeneration;
+    }
+
+    if (wasConnected != connected) {
         emit connectionChanged();
     }
-    
+
     qDebug() << "ClipboardManager: Connected to" << (computer ? computer->name : "null");
-    
-    // Check and emit Apollo support status
-    bool supported = isClipboardSyncSupported();
-    emit apolloSupportChanged(supported);
-    
-    if (supported) {
+
+    // Based on Artemis Android implementation, we don't need complex Apollo detection.
+    // Clipboard sync endpoints work with any server that supports them.
+    emit apolloSupportChanged(connected);
+
+    if (connected) {
         qDebug() << "ClipboardManager: Apollo server detected - clipboard sync available";
     } else {
         qDebug() << "ClipboardManager: Non-Apollo server - clipboard sync not available";
     }
+
+    return generation;
 }
 
-void ClipboardManager::resetSyncState()
+void ClipboardManager::resetSyncStateLocked()
 {
     m_lastSentContent.clear();
     m_lastReceivedContent.clear();
@@ -137,38 +157,72 @@ void ClipboardManager::resetSyncState()
 
 void ClipboardManager::disconnect()
 {
-    m_computer = nullptr;
-    m_http = nullptr;
-    m_syncInProgress = false;
-    resetSyncState();
-    
-    bool wasConnected = m_connected;
-    m_connected = false;
-    
+    bool wasConnected;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        m_computer = nullptr;
+        m_http = nullptr;
+        m_syncInProgress = false;
+        resetSyncStateLocked();
+        wasConnected = m_connected;
+        m_connected = false;
+        ++m_connectionGeneration;
+    }
+
     if (wasConnected) {
         emit connectionChanged();
     }
-    
+
     emit apolloSupportChanged(false);
-    
+
+    qDebug() << "ClipboardManager: Disconnected";
+}
+
+void ClipboardManager::disconnectIfOwned(quint64 generation)
+{
+    bool wasConnected;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (generation == 0 || generation != m_connectionGeneration) {
+            return;
+        }
+        m_computer = nullptr;
+        m_http = nullptr;
+        m_syncInProgress = false;
+        resetSyncStateLocked();
+        wasConnected = m_connected;
+        m_connected = false;
+        ++m_connectionGeneration;
+    }
+
+    if (wasConnected) {
+        emit connectionChanged();
+    }
+
+    emit apolloSupportChanged(false);
+
     qDebug() << "ClipboardManager: Disconnected";
 }
 
 bool ClipboardManager::sendClipboard(bool force)
 {
-    if (!m_http || !m_computer) {
-        qWarning() << "ClipboardManager: No connection available for clipboard sync";
-        return false;
+    quint64 generation;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (!m_http || !m_computer) {
+            qWarning() << "ClipboardManager: No connection available for clipboard sync";
+            return false;
+        }
+        if (m_syncInProgress) {
+            qDebug() << "ClipboardManager: Sync already in progress, skipping";
+            return false;
+        }
+        generation = m_connectionGeneration;
     }
 
     if (!isClipboardSyncSupported()) {
         qWarning() << "ClipboardManager: Clipboard sync not supported (not an Apollo server)";
         emit clipboardSyncFailed("Clipboard sync only works with Apollo/Sunshine servers");
-        return false;
-    }
-
-    if (m_syncInProgress) {
-        qDebug() << "ClipboardManager: Sync already in progress, skipping";
         return false;
     }
 
@@ -178,14 +232,23 @@ bool ClipboardManager::sendClipboard(bool force)
         return false;
     }
 
-    return sendClipboardToServer(clipboardText);
+    return sendClipboardToServer(clipboardText, generation);
 }
 
 bool ClipboardManager::getClipboard()
 {
-    if (!m_http || !m_computer) {
-        qWarning() << "ClipboardManager: No connection available for clipboard sync";
-        return false;
+    quint64 generation;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (!m_http || !m_computer) {
+            qWarning() << "ClipboardManager: No connection available for clipboard sync";
+            return false;
+        }
+        if (m_syncInProgress) {
+            qDebug() << "ClipboardManager: Sync already in progress, skipping";
+            return false;
+        }
+        generation = m_connectionGeneration;
     }
 
     if (!isClipboardSyncSupported()) {
@@ -194,14 +257,17 @@ bool ClipboardManager::getClipboard()
         return false;
     }
 
-    if (m_syncInProgress) {
-        qDebug() << "ClipboardManager: Sync already in progress, skipping";
-        return false;
-    }
-
-    QString clipboardContent = getClipboardFromServer();
+    QString clipboardContent = getClipboardFromServer(generation);
     if (!clipboardContent.isNull()) {
-        setClipboardContent(clipboardContent);
+        bool current;
+        {
+            QMutexLocker locker(&m_stateMutex);
+            current = (generation == m_connectionGeneration);
+        }
+        if (!current) {
+            return false;
+        }
+        setClipboardContent(clipboardContent, generation);
         return true;
     }
 
@@ -221,14 +287,8 @@ bool ClipboardManager::isSmartSyncEnabled() const
 
 bool ClipboardManager::isClipboardSyncSupported() const
 {
-    if (!m_computer || !m_http) {
-        return false;
-    }
-
-    // Based on Artemis Android implementation, we don't need complex Apollo detection.
-    // Just return true and let the HTTP calls succeed or fail naturally.
-    // The clipboard sync endpoints work with any server that supports them.
-    return true;
+    QMutexLocker locker(&m_stateMutex);
+    return m_computer && m_http;
 }
 
 void ClipboardManager::onStreamStarted()
@@ -307,14 +367,17 @@ bool ClipboardManager::shouldHideContent() const
 
 void ClipboardManager::onClipboardChanged()
 {
-    if (m_syncInProgress) {
-        return; // Ignore changes during sync
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (m_syncInProgress) {
+            return; // Ignore changes during sync
+        }
     }
 
     QString content = getClipboardContent(false);
     if (!content.isNull() && !isOwnClipboardChange(content)) {
         emit clipboardContentChanged();
-        
+
         // Auto-upload if smart sync is enabled
         if (m_smartSyncEnabled) {
             sendClipboard(false);
@@ -350,45 +413,55 @@ QString ClipboardManager::getClipboardContent(bool force)
     return text;
 }
 
-void ClipboardManager::setClipboardContent(const QString &content)
+void ClipboardManager::setClipboardContent(const QString &content, quint64 generation)
 {
     if (content.isEmpty()) {
         return;
     }
 
-    m_syncInProgress = true;
-    
-    // Mark as our own content to prevent loops
-    markAsOwnContent(content);
-    
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (generation != m_connectionGeneration) {
+            return;
+        }
+        m_syncInProgress = true;
+        markAsOwnContentLocked(content);
+    }
+
     // Set clipboard content
     QMimeData *mimeData = new QMimeData();
     mimeData->setText(content);
-    
+
     if (m_hideContent) {
         // Mark as sensitive (matches Android behavior)
         mimeData->setData("application/x-qt-windows-mime;value=\"Clipboard Viewer Format\"", QByteArray());
     }
-    
+
     m_clipboard->setMimeData(mimeData);
-    m_lastReceivedContent = content;
-    
-    m_syncInProgress = false;
-    
+
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (generation == m_connectionGeneration) {
+            m_lastReceivedContent = content;
+            m_syncInProgress = false;
+        }
+    }
+
     qDebug() << "ClipboardManager: Set clipboard content (" << content.size() << " chars)";
 }
 
 bool ClipboardManager::isOwnClipboardChange(const QString &content)
 {
     QString hash = generateContentHash(content);
+    QMutexLocker locker(&m_stateMutex);
     return m_ownContentHashes.contains(hash) || content == m_lastReceivedContent;
 }
 
-void ClipboardManager::markAsOwnContent(const QString &content)
+void ClipboardManager::markAsOwnContentLocked(const QString &content)
 {
     QString hash = generateContentHash(content);
     m_ownContentHashes.append(hash);
-    
+
     // Keep only last 10 hashes to prevent memory growth
     if (m_ownContentHashes.size() > 10) {
         m_ownContentHashes.removeFirst();
@@ -402,33 +475,52 @@ QString ClipboardManager::generateContentHash(const QString &content)
     return hash.result().toHex();
 }
 
-bool ClipboardManager::sendClipboardToServer(const QString &content)
+bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 generation)
 {
-    if (!m_http || content.isEmpty()) {
-        return false;
+    NvComputer* computer;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (!m_http || !m_computer || content.isEmpty() || generation != m_connectionGeneration) {
+            return false;
+        }
+        computer = m_computer;
+        m_syncInProgress = true;
     }
 
     emit clipboardSyncStarted();
-    m_syncInProgress = true;
 
     // On Linux the session's NvHTTP lives on the streaming thread, which runs no Qt
     // event loop, while uploads are triggered from the GUI thread. A cross-thread
     // QNetworkAccessManager never gets its sslErrors handled and the TLS handshake
     // fails, so use a client owned by the calling thread.
-    const auto endpoint = endpointOf(m_computer);
+    const auto endpoint = endpointOf(computer);
     NvHTTP http(endpoint.address, endpoint.httpsPort, endpoint.serverCert);
     bool success = http.sendClipboardContent(content);
-    
-    m_syncInProgress = false;
-    
+
+    bool current;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        current = (generation == m_connectionGeneration);
+        if (current) {
+            m_syncInProgress = false;
+            if (success) {
+                markAsOwnContentLocked(content);
+            }
+        }
+    }
+
+    if (!current) {
+        qDebug() << "ClipboardManager: Discarding upload result from a previous session";
+        return false;
+    }
+
     if (success) {
-        markAsOwnContent(content);
         emit clipboardSyncCompleted();
-        
+
         if (m_showToast) {
             emit showToast("Clipboard uploaded to server");
         }
-        
+
         qDebug() << "ClipboardManager: Successfully sent clipboard to server";
         return true;
     } else {
@@ -438,29 +530,46 @@ bool ClipboardManager::sendClipboardToServer(const QString &content)
     }
 }
 
-QString ClipboardManager::getClipboardFromServer()
+QString ClipboardManager::getClipboardFromServer(quint64 generation)
 {
-    if (!m_http) {
-        return QString();
+    NvComputer* computer;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        if (!m_http || !m_computer || generation != m_connectionGeneration) {
+            return QString();
+        }
+        computer = m_computer;
+        m_syncInProgress = true;
     }
 
     emit clipboardSyncStarted();
-    m_syncInProgress = true;
 
     // Same thread affinity issue as in sendClipboardToServer()
-    const auto endpoint = endpointOf(m_computer);
+    const auto endpoint = endpointOf(computer);
     NvHTTP http(endpoint.address, endpoint.httpsPort, endpoint.serverCert);
     QString content = http.getClipboardContent();
-    
-    m_syncInProgress = false;
-    
+
+    bool current;
+    {
+        QMutexLocker locker(&m_stateMutex);
+        current = (generation == m_connectionGeneration);
+        if (current) {
+            m_syncInProgress = false;
+        }
+    }
+
+    if (!current) {
+        qDebug() << "ClipboardManager: Discarding download result from a previous session";
+        return QString();
+    }
+
     if (!content.isEmpty()) {
         emit clipboardSyncCompleted();
-        
+
         if (m_showToast) {
             emit showToast("Clipboard downloaded from server");
         }
-        
+
         qDebug() << "ClipboardManager: Successfully received clipboard from server";
         return content;
     } else {

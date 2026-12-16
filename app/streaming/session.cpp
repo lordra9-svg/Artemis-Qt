@@ -1031,7 +1031,7 @@ bool Session::initialize()
         m_ServerCommandManager->setConnection(m_Computer, httpClient);
         
         // Set up the ClipboardManager with the same HTTP client
-        m_ClipboardManager->setConnection(m_Computer, httpClient);
+        m_ClipboardConnectionId = m_ClipboardManager->setSessionConnection(m_Computer, httpClient);
         
         // Connect the ServerCommandManager to the QuickMenuManager
         m_QuickMenuManager->setServerCommandManager(m_ServerCommandManager);
