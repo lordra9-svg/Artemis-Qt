@@ -578,6 +578,7 @@ bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 gen
         clipboardMatches = mimeData && mimeData->hasText() && mimeData->text() == content;
     }
 
+    bool lateSuccess = !current && success;
     if (current) {
         QMutexLocker locker(&m_stateMutex);
         if (generation == m_connectionGeneration) {
@@ -594,6 +595,16 @@ bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 gen
             }
         } else {
             current = false;
+            lateSuccess = success;
+        }
+    }
+
+    if (lateSuccess) {
+        // Preserve duplicate-suppression bookkeeping across a live handoff
+        // without touching the successor's busy state or user notifications.
+        QMutexLocker locker(&m_stateMutex);
+        if (m_connected) {
+            markAsOwnContentLocked(content);
         }
     }
 
