@@ -116,13 +116,19 @@ void ClipboardManager::setConnection(NvComputer *computer, NvHTTP *http)
 quint64 ClipboardManager::setSessionConnection(NvComputer *computer, NvHTTP *http)
 {
     QMutexLocker writeLocker(&m_clipboardWriteMutex);
+    const QString currentClipboard = m_clipboard ? m_clipboard->text() : QString();
     bool wasConnected;
     bool connected;
     quint64 generation;
     {
         QMutexLocker locker(&m_stateMutex);
         wasConnected = m_connected;
+        const QString preservedRemote = (!m_lastReceivedContent.isEmpty() && currentClipboard == m_lastReceivedContent)
+            ? m_lastReceivedContent
+            : QString();
         resetSyncStateLocked();
+        m_lastReceivedContent = preservedRemote;
+        m_syncInProgress = false;
         m_computer = computer;
         m_http = http;
         connected = (computer != nullptr && http != nullptr);
@@ -458,7 +464,14 @@ bool ClipboardManager::isOwnClipboardChange(const QString &content)
 {
     QString hash = generateContentHash(content);
     QMutexLocker locker(&m_stateMutex);
-    return m_ownContentHashes.contains(hash) || content == m_lastReceivedContent;
+    if (m_ownContentHashes.contains(hash) || content == m_lastReceivedContent) {
+        return true;
+    }
+    if (!m_lastReceivedContent.isEmpty()) {
+        // A different value is now on the clipboard; stop suppressing the old remote value.
+        m_lastReceivedContent.clear();
+    }
+    return false;
 }
 
 void ClipboardManager::markAsOwnContentLocked(const QString &content)
