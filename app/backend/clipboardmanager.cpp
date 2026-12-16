@@ -161,6 +161,7 @@ void ClipboardManager::resetSyncStateLocked(bool clear_local_history)
     // history after a live rebind), the new session must not upload it again.
     if (clear_local_history) {
         m_ownContentHashes.clear();
+        ++m_historyClearGeneration;
     }
 }
 
@@ -544,12 +545,14 @@ QString ClipboardManager::generateContentHash(const QString &content)
 bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 generation)
 {
     NvComputer* computer;
+    quint64 historyClearGeneration;
     {
         QMutexLocker locker(&m_stateMutex);
         if (!m_http || !m_computer || content.isEmpty() || generation != m_connectionGeneration) {
             return false;
         }
         computer = m_computer;
+        historyClearGeneration = m_historyClearGeneration;
         m_syncInProgress = true;
     }
 
@@ -602,8 +605,9 @@ bool ClipboardManager::sendClipboardToServer(const QString &content, quint64 gen
     if (lateSuccess) {
         // Preserve duplicate-suppression bookkeeping across a live handoff
         // without touching the successor's busy state or user notifications.
+        // Do not restore history if teardown cleared it while the upload was pending.
         QMutexLocker locker(&m_stateMutex);
-        if (m_connected) {
+        if (m_connected && m_historyClearGeneration == historyClearGeneration) {
             markAsOwnContentLocked(content);
         }
     }

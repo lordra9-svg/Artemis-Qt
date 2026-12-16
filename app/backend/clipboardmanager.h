@@ -164,6 +164,7 @@ private:
     QStringList m_remoteContentHashes;
     bool m_syncInProgress;
     quint64 m_connectionGeneration {0};
+    quint64 m_historyClearGeneration {0};
     mutable QMutex m_stateMutex;
     QMutex m_clipboardWriteMutex;
     
