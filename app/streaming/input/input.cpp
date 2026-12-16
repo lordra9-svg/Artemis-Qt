@@ -11,7 +11,39 @@
 
 #ifdef Q_OS_WIN32
 // WM_APPCOMMAND and the APPCOMMAND_* consumer-control usages
+#include <SDL_syswm.h>
 #include <windows.h>
+
+#include <unordered_map>
+
+namespace {
+  struct WindowsWindowSubclass {
+    SdlInputHandler* handler;
+    WNDPROC originalProc;
+  };
+
+  std::unordered_map<HWND, WindowsWindowSubclass> s_windowSubclasses;
+
+  LRESULT CALLBACK windowsWindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto it = s_windowSubclasses.find(hwnd);
+    if (it == s_windowSubclasses.end()) {
+      return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+    if (message == WM_NCDESTROY) {
+      // Drop the registration before the HWND can be recycled, while still
+      // letting the original window procedure handle the destroy message.
+      WNDPROC originalProc = it->second.originalProc;
+      s_windowSubclasses.erase(it);
+      return CallWindowProcW(originalProc, hwnd, message, wParam, lParam);
+    }
+    if (message == WM_APPCOMMAND && it->second.handler->handleWindowsAppCommand(static_cast<qintptr>(lParam))) {
+      // Consumed: bypass the original window procedure and return the documented
+      // handled result (TRUE) so Windows does not also perform the local action.
+      return TRUE;
+    }
+    return CallWindowProcW(it->second.originalProc, hwnd, message, wParam, lParam);
+  }
+}  // namespace
 #endif
 
 SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight)
@@ -212,8 +244,7 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 SdlInputHandler::~SdlInputHandler()
 {
 #ifdef Q_OS_WIN32
-    // The message hook captures `this`, so clear it before we are destroyed.
-    SDL_SetWindowsMessageHook(nullptr, nullptr);
+    uninstallWindowsMessageHandler();
 #endif
 
     for (int i = 0; i < MAX_GAMEPADS; i++) {
@@ -265,36 +296,56 @@ SdlInputHandler::~SdlInputHandler()
 
 void SdlInputHandler::setWindow(SDL_Window *window)
 {
+#ifdef Q_OS_WIN32
+    uninstallWindowsMessageHandler();
+#endif
     m_Window = window;
 
 #ifdef Q_OS_WIN32
     // Media transport keys (play/pause, stop, next/prev) and the volume keys are
     // HID consumer-control usages. Windows delivers them as WM_APPCOMMAND, not
-    // WM_KEYDOWN, so SDL never produces a key event for them. Capture the message
-    // and forward the equivalent VK_MEDIA_*/VK_VOLUME_* code while system keys are
-    // captured. The hook cannot suppress Windows' own handling.
-    SDL_SetWindowsMessageHook(windowsMessageHook, this);
+    // WM_KEYDOWN, so SDL never produces a key event for them. Subclass the SDL
+    // window so we can forward the equivalent VK_MEDIA_*/VK_VOLUME_* code while
+    // system keys are captured and return TRUE to stop Windows acting on it locally.
+    if (m_Window != nullptr) {
+        SDL_SysWMinfo info;
+        SDL_VERSION(&info.version);
+        if (SDL_GetWindowWMInfo(m_Window, &info) && info.subsystem == SDL_SYSWM_WINDOWS) {
+            HWND hwnd = info.info.win.window;
+            auto original = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(windowsWindowSubclassProc));
+            if (original != 0) {
+                s_windowSubclasses[hwnd] = { this, reinterpret_cast<WNDPROC>(original) };
+                m_WindowHandle = hwnd;
+            }
+        }
+    }
 #endif
 }
 
 #ifdef Q_OS_WIN32
-void SdlInputHandler::windowsMessageHook(void* userdata, void* hWnd, unsigned int message, Uint64 wParam, Sint64 lParam)
+void SdlInputHandler::uninstallWindowsMessageHandler()
 {
-    Q_UNUSED(hWnd);
-    Q_UNUSED(wParam);
-
-    if (message != WM_APPCOMMAND) {
+    if (m_WindowHandle == nullptr) {
         return;
     }
+    HWND hwnd = static_cast<HWND>(m_WindowHandle);
+    m_WindowHandle = nullptr;
 
-    auto me = reinterpret_cast<SdlInputHandler*>(userdata);
+    auto it = s_windowSubclasses.find(hwnd);
+    if (it != s_windowSubclasses.end()) {
+        if (IsWindow(hwnd)) {
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second.originalProc));
+        }
+        s_windowSubclasses.erase(it);
+    }
+}
 
+bool SdlInputHandler::handleWindowsAppCommand(qintptr lParam)
+{
     // Only forward while system keys are captured, matching the media-key policy
-    // in keyboard.cpp: with capture off the client OS keeps these keys. SDL's hook
-    // is observe-only, so Windows may still act on the key locally too; that is
-    // limited to the case where the user asked the host to receive these keys.
-    if (me == nullptr || !me->isSystemKeyCaptureActive()) {
-        return;
+    // in keyboard.cpp: with capture off the client OS keeps these keys.
+    if (!isSystemKeyCaptureActive()) {
+        return false;
     }
 
     short keyCode;
@@ -324,7 +375,7 @@ void SdlInputHandler::windowsMessageHook(void* userdata, void* hWnd, unsigned in
         break;
     default:
         // Not a key we forward; leave it for Windows.
-        return;
+        return false;
     }
 
     // WM_APPCOMMAND is a single event with no key-up, so synthesize both. The
@@ -333,6 +384,7 @@ void SdlInputHandler::windowsMessageHook(void* userdata, void* hWnd, unsigned in
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Forwarding WM_APPCOMMAND media key: 0x%x", keyCode);
     LiSendKeyboardEvent2(0x8000 | keyCode, KEY_ACTION_DOWN, 0, SS_KBE_FLAG_NON_NORMALIZED);
     LiSendKeyboardEvent2(0x8000 | keyCode, KEY_ACTION_UP, 0, SS_KBE_FLAG_NON_NORMALIZED);
+    return true;
 }
 #endif
 

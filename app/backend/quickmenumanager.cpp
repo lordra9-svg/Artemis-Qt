@@ -266,7 +266,9 @@ void QuickMenuManager::uploadClipboard()
     emit clipboardUploadRequested();
     
     if (m_clipboardManager) {
-        m_clipboardManager->sendClipboard();
+        // Explicit upload allows resending unchanged local text while still
+        // suppressing host-sourced clipboard text.
+        m_clipboardManager->sendClipboard(true);
     }
 }
 

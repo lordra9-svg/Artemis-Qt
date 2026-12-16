@@ -5,6 +5,8 @@
 
 #include "SDL_compat.h"
 
+#include <QtGlobal>
+
 struct GamepadState {
     SDL_GameController* controller;
     SDL_JoystickID jsId;
@@ -142,6 +144,10 @@ public:
 
     bool isSystemKeyCaptureActive();
 
+#ifdef Q_OS_WIN32
+    bool handleWindowsAppCommand(qintptr lParam);
+#endif
+
     void setCaptureActive(bool active);
 
     bool isMouseInVideoRegion(int mouseX, int mouseY, int windowWidth = -1, int windowHeight = -1);
@@ -203,9 +209,10 @@ private:
 
 #ifdef Q_OS_WIN32
     // WM_APPCOMMAND delivers the consumer-control media/volume keys, which have
-    // no SDL key event; the hook forwards them as virtual-key presses.
-    static
-    void windowsMessageHook(void* userdata, void* hWnd, unsigned int message, Uint64 wParam, Sint64 lParam);
+    // no SDL key event. The window subclass forwards them as virtual-key
+    // presses and consumes the message so Windows doesn't also handle it.
+    void uninstallWindowsMessageHandler();
+    void* m_WindowHandle = nullptr;
 #endif
 
     SDL_Window* m_Window;

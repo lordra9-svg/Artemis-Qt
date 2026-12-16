@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <QQmlEngine>
 #include <QCryptographicHash>
+#include <QMutex>
 
 class NvComputer;
 class NvHTTP;
@@ -47,7 +48,7 @@ public:
 
     // Property getters
     bool isEnabled() const { return m_enabled; }
-    bool isConnected() const { return m_connected; }
+    bool isConnected() const;
     bool textOnlyMode() const { return m_textOnlyMode; }
     int maxContentSizeMB() const { return m_maxContentSizeMB; }
     bool showNotifications() const { return m_showNotifications; }
@@ -60,7 +61,9 @@ public:
 
     // Connection management
     Q_INVOKABLE void setConnection(NvComputer *computer, NvHTTP *http);
+    quint64 setSessionConnection(NvComputer *computer, NvHTTP *http);
     Q_INVOKABLE void disconnect();
+    void disconnectIfOwned(quint64 generation);
 
     // Manual sync operations (matches Android API)
     Q_INVOKABLE bool sendClipboard(bool force = false);
@@ -113,19 +116,23 @@ private slots:
 private:
     // Settings management
     void loadSettings();
+    void resetSyncStateLocked(bool clear_local_history);
+    void refreshClipboardProvenance();
     
     // Core clipboard operations (matches Android implementation)
     QString getClipboardContent(bool force = false);
-    void setClipboardContent(const QString &content);
+    bool setClipboardContent(const QString &content, quint64 generation);
     
     // Loop prevention (matches Android CLIPBOARD_IDENTIFIER logic)
+    bool isRemoteClipboardContent(const QString &content);
     bool isOwnClipboardChange(const QString &content);
-    void markAsOwnContent(const QString &content);
+    void markAsOwnContentLocked(const QString &content);
+    void markAsRemoteContentLocked(const QString &content);
     QString generateContentHash(const QString &content);
     
     // HTTP operations (matches Android NvHTTP methods)
-    bool sendClipboardToServer(const QString &content);
-    QString getClipboardFromServer();
+    bool sendClipboardToServer(const QString &content, quint64 generation);
+    QString getClipboardFromServer(quint64 generation);
 
 private:
     static constexpr int DEFAULT_MAX_SIZE = 1048576; // 1MB (matches Android)
@@ -154,7 +161,12 @@ private:
     QString m_lastSentContent;
     QString m_lastReceivedContent;
     QStringList m_ownContentHashes;
+    QStringList m_remoteContentHashes;
     bool m_syncInProgress;
+    quint64 m_connectionGeneration {0};
+    quint64 m_historyClearGeneration {0};
+    mutable QMutex m_stateMutex;
+    QMutex m_clipboardWriteMutex;
     
     // Static instance for singleton pattern
     static ClipboardManager* s_instance;

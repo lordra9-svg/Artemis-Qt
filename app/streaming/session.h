@@ -121,7 +121,7 @@ public:
             m_ServerCommandManager = nullptr;
         }
         if (m_ClipboardManager) {
-            delete m_ClipboardManager;
+            m_ClipboardManager->disconnectIfOwned(m_ClipboardConnectionId);
             m_ClipboardManager = nullptr;
         }
     };
@@ -314,6 +314,7 @@ private:
     QuickMenuManager* m_QuickMenuManager;
     ServerCommandManager* m_ServerCommandManager;
     ClipboardManager* m_ClipboardManager;
+    quint64 m_ClipboardConnectionId {0};
 
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;
