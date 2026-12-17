@@ -128,8 +128,6 @@ QString OTPPairingManager::generateOTPHash(const QString &pin, const QString &sa
     // Convert to hex string (uppercase to match Android)
     QString hexString = result.toHex().toUpper();
     
-    qDebug() << "OTPPairingManager: Generated OTP hash for PIN:" << pin << "Salt:" << salt;
-    
     return hexString;
 }
 
@@ -140,15 +138,12 @@ void OTPPairingManager::performOTPPairing(NvComputer *computer, const QString &p
     // Generate a 16-byte salt to match the expected format by Apollo servers
     QByteArray saltBytes(16, 0);
     for (int i = 0; i < 16; i++) {
-        saltBytes[i] = QRandomGenerator::global()->bounded(256);
+        saltBytes[i] = QRandomGenerator::system()->bounded(256);
     }
     QString saltStr = saltBytes.toHex();
     
     // Generate the OTP hash using the same salt that will be sent in the pairing request
     QString otpHash = generateOTPHash(pin, saltStr, passphrase);
-    
-    qDebug() << "OTPPairingManager: Generated OTP hash:" << otpHash;
-    qDebug() << "OTPPairingManager: Using salt:" << saltStr;
     
     emit pairingProgress("Connecting to server...");
     
@@ -165,10 +160,6 @@ void OTPPairingManager::sendOTPPairingRequest(NvComputer *computer, const QStrin
         NvHTTP http(computer);
         
         qDebug() << "OTPPairingManager: Starting Apollo OTP pairing";
-        qDebug() << "OTPPairingManager: PIN from user (server-generated):" << m_currentPin;
-        qDebug() << "OTPPairingManager: Passphrase from user:" << m_currentPassphrase;
-        qDebug() << "OTPPairingManager: Generated OTP hash:" << otpHash;
-        qDebug() << "OTPPairingManager: Using salt:" << salt;
         qDebug() << "OTPPairingManager: Server HTTP URL:" << http.m_BaseUrlHttp.toString();
         qDebug() << "OTPPairingManager: Server HTTPS URL:" << http.m_BaseUrlHttps.toString();
         
@@ -181,8 +172,6 @@ void OTPPairingManager::sendOTPPairingRequest(NvComputer *computer, const QStrin
             .arg(QString(IdentityManager::get()->getCertificate().toHex()))
             .arg(otpHash);
         
-        qDebug() << "OTPPairingManager: Pairing parameters:" << pairingParams;
-        
         QString pairingRequest;
         
         // For OTP pairing, use HTTP to avoid SSL certificate verification issues
@@ -193,7 +182,8 @@ void OTPPairingManager::sendOTPPairingRequest(NvComputer *computer, const QStrin
             http.m_BaseUrlHttp,
             "pair",
             pairingParams,
-            REQUEST_TIMEOUT_MS
+            REQUEST_TIMEOUT_MS,
+            NvHTTP::NVLL_NONE
         );
         qDebug() << "OTPPairingManager: HTTP request successful";
         

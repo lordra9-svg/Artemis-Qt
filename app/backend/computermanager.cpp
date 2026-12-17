@@ -24,6 +24,22 @@
 #define SER_HOSTS "hosts"
 #define SER_HOSTS_BACKUP "hostsbackup"
 
+namespace {
+
+// ASN1_STRING_get_length() arrived in OpenSSL 4.1; the old int accessor is
+// deprecated there but remains the only one on earlier releases.
+int asn1StringLength(const ASN1_STRING *value)
+{
+#if defined(OPENSSL_VERSION_MAJOR) && \
+    (OPENSSL_VERSION_MAJOR > 4 || (OPENSSL_VERSION_MAJOR == 4 && OPENSSL_VERSION_MINOR >= 1))
+    return static_cast<int>(ASN1_STRING_get_length(value));
+#else
+    return ASN1_STRING_length(value);
+#endif
+}
+
+}  // namespace
+
 class PcMonitorThread : public QThread
 {
     Q_OBJECT
@@ -719,8 +735,12 @@ qCritical() << "AES decryption length mismatch";
     QByteArray signMessage(const QByteArray& message) {
         // Load private key from PEM format
         QByteArray privateKeyData = IdentityManager::get()->getPrivateKey();
+        if (privateKeyData.isEmpty()) {
+            qCritical() << "Private key is empty";
+            return QByteArray();
+        }
         
-        BIO* bio = BIO_new_mem_buf(privateKeyData.data(), -1);
+        BIO* bio = BIO_new_mem_buf(privateKeyData.data(), static_cast<int>(privateKeyData.size()));
         if (!bio) {
 qCritical() << "Failed to create BIO for private key";
             return QByteArray();
@@ -778,9 +798,97 @@ qCritical() << "Failed to sign message";
         return signature;
     }
     
+    QByteArray getSignatureFromPemCert(const QByteArray& certificate) {
+        if (certificate.isEmpty()) {
+            return QByteArray();
+        }
+
+#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+        BIO* bio = BIO_new_mem_buf(const_cast<char*>(certificate.data()), static_cast<int>(certificate.size()));
+#else
+        BIO* bio = BIO_new_mem_buf(certificate.data(), static_cast<int>(certificate.size()));
+#endif
+        if (!bio) {
+            qCritical() << "Failed to create BIO for certificate";
+            return QByteArray();
+        }
+
+        X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
+        BIO_free_all(bio);
+        if (!cert) {
+            qWarning() << "Failed to parse server certificate";
+            return QByteArray();
+        }
+
+        const ASN1_BIT_STRING* asnSignature = nullptr;
+        X509_get0_signature(&asnSignature, nullptr, cert);
+
+        QByteArray signature;
+        if (asnSignature) {
+            const unsigned char* signatureData = ASN1_STRING_get0_data(asnSignature);
+            int signatureLength = asn1StringLength(asnSignature);
+            if (signatureData && signatureLength > 0) {
+                signature = QByteArray(reinterpret_cast<const char*>(signatureData), signatureLength);
+            }
+        }
+
+        X509_free(cert);
+        return signature;
+    }
+
+    bool verifySignature(const QByteArray& data, const QByteArray& signature, const QByteArray& serverCertificate) {
+        if (data.isEmpty() || signature.isEmpty() || serverCertificate.isEmpty()) {
+            return false;
+        }
+
+#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+        BIO* bio = BIO_new_mem_buf(const_cast<char*>(serverCertificate.data()), static_cast<int>(serverCertificate.size()));
+#else
+        BIO* bio = BIO_new_mem_buf(serverCertificate.data(), static_cast<int>(serverCertificate.size()));
+#endif
+        if (!bio) {
+            qCritical() << "Failed to create BIO for certificate";
+            return false;
+        }
+
+        X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
+        BIO_free_all(bio);
+        if (!cert) {
+            qWarning() << "Failed to parse server certificate";
+            return false;
+        }
+
+        EVP_PKEY* pubKey = X509_get_pubkey(cert);
+        if (!pubKey) {
+            qWarning() << "Failed to extract server public key";
+            X509_free(cert);
+            return false;
+        }
+
+        EVP_MD_CTX* mdctx = EVP_MD_CTX_create();
+        if (!mdctx) {
+            EVP_PKEY_free(pubKey);
+            X509_free(cert);
+            return false;
+        }
+
+        bool verified = false;
+        if (EVP_DigestVerifyInit(mdctx, nullptr, EVP_sha256(), nullptr, pubKey) == 1 &&
+            EVP_DigestVerifyUpdate(mdctx, data.data(), data.length()) == 1 &&
+            EVP_DigestVerifyFinal(mdctx, reinterpret_cast<unsigned char*>(const_cast<char*>(signature.data())), signature.length()) > 0) {
+            verified = true;
+        }
+
+        EVP_MD_CTX_destroy(mdctx);
+        EVP_PKEY_free(pubKey);
+        X509_free(cert);
+        return verified;
+    }
+
     // Perform the complete pairing handshake after OTP authentication, matching Android client behavior
-    bool performFullPairingHandshake(NvHTTP& http, const QString& saltStr, const QString& otpHash, const QString& pin)
+    bool performFullPairingHandshake(NvHTTP& http, const QString& saltStr, const QString& otpHash, const QString& pin, const QByteArray& serverCertPem)
     {
+        Q_UNUSED(otpHash);
         qDebug() << "PendingOTPPairingTask: Starting full pairing handshake";
         
         try {
@@ -798,7 +906,7 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
             // Step 1: Generate random challenge and encrypt it with AES key
             QByteArray randomChallenge(16, 0);
             for (int i = 0; i < 16; i++) {
-                randomChallenge[i] = QRandomGenerator::global()->bounded(256);
+                randomChallenge[i] = QRandomGenerator::system()->bounded(256);
             }
             
             // Encrypt the challenge with AES-128-ECB (matches Android's encryptAes)
@@ -810,7 +918,8 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 challengeParams + "&updateState=1",
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             if (!challengeResp.contains("<paired>1</paired>")) {
@@ -827,11 +936,15 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
             }
             QString encChallengeResponseHex = challengeResponseMatch.captured(1);
             QByteArray encChallengeResponse = QByteArray::fromHex(encChallengeResponseHex.toUtf8());
+            if (encChallengeResponse.isEmpty() || (encChallengeResponse.size() % 16) != 0) {
+                qDebug() << "PendingOTPPairingTask: Invalid encrypted challenge response length";
+                return false;
+            }
             
             // Decrypt the challenge response and verify it (matches Android client behavior)
             QByteArray challengeResponseData = decryptAES(encChallengeResponse, aesKey);
-            if (challengeResponseData.isEmpty()) {
-                qDebug() << "PendingOTPPairingTask: Failed to decrypt challenge response";
+            if (challengeResponseData.size() < 32 + 16) {
+                qDebug() << "PendingOTPPairingTask: Invalid challenge response length";
                 return false;
             }
             
@@ -839,12 +952,12 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
             // Generate a 16-byte random client secret like Android does
             QByteArray clientSecret(16, 0);
             for (int i = 0; i < 16; i++) {
-                clientSecret[i] = QRandomGenerator::global()->bounded(256);
+                clientSecret[i] = QRandomGenerator::system()->bounded(256);
             }
             
             // Create challenge response hash following the Android implementation
             // Extract server response parts (hash + challenge from server)
-            QByteArray serverResponse(challengeResponseData.data(), 32); // First 32 bytes are server hash
+            QByteArray serverResponse(challengeResponseData.constData(), 32); // First 32 bytes are server hash
             QByteArray serverChallenge = challengeResponseData.mid(32, 16); // Next 16 bytes are server challenge
             
             // Get our client certificate signature for the challenge response
@@ -864,9 +977,17 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
 
             QByteArray certSignature;
             if (signature_asn1) {
-                certSignature = QByteArray((const char*)ASN1_STRING_get0_data(signature_asn1), ASN1_STRING_length(signature_asn1));
+                const unsigned char* signatureData = ASN1_STRING_get0_data(signature_asn1);
+                int signatureLength = asn1StringLength(signature_asn1);
+                if (signatureData && signatureLength > 0) {
+                    certSignature = QByteArray(reinterpret_cast<const char*>(signatureData), signatureLength);
+                }
             }
             X509_free(x509);
+            if (certSignature.isEmpty()) {
+                qWarning() << "PendingOTPPairingTask: Failed to read client certificate signature";
+                return false;
+            }
             
             // Build challenge response: serverChallenge + certSignature + clientSecret
             QByteArray challengeResponse;
@@ -885,11 +1006,41 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 serverRespParams + "&updateState=1",
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             if (!serverResp.contains("<paired>1</paired>")) {
                 qDebug() << "PendingOTPPairingTask: Server challenge response failed";
+                return false;
+            }
+
+            // Verify the server challenge response and pairing secret exactly like
+            // NvPairingManager::pair() does.
+            QByteArray pairingSecret = NvHTTP::getXmlStringFromHex(serverResp, "pairingsecret");
+            if (pairingSecret.size() <= 16) {
+                qWarning() << "PendingOTPPairingTask: Invalid or missing server pairing secret";
+                return false;
+            }
+            QByteArray serverSecret = pairingSecret.left(16);
+            QByteArray serverSignature = pairingSecret.mid(16);
+            if (!verifySignature(serverSecret, serverSignature, serverCertPem)) {
+                qWarning() << "PendingOTPPairingTask: Server pairing secret signature verification failed";
+                return false;
+            }
+
+            QByteArray serverCertSignature = getSignatureFromPemCert(serverCertPem);
+            if (serverCertSignature.isEmpty()) {
+                qWarning() << "PendingOTPPairingTask: Failed to read server certificate signature";
+                return false;
+            }
+
+            QByteArray expectedResponseData;
+            expectedResponseData.append(randomChallenge);
+            expectedResponseData.append(serverCertSignature);
+            expectedResponseData.append(serverSecret);
+            if (QCryptographicHash::hash(expectedResponseData, QCryptographicHash::Sha256) != serverResponse) {
+                qWarning() << "PendingOTPPairingTask: Server challenge response hash mismatch (incorrect PIN?)";
                 return false;
             }
             
@@ -911,7 +1062,8 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 pairingSecretParams + "&updateState=1",
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             if (!secretResp.contains("<paired>1</paired>")) {
@@ -958,13 +1110,11 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
             NvHTTP http(m_Computer);
             
             qDebug() << "PendingOTPPairingTask: Starting Apollo OTP pairing";
-            qDebug() << "PendingOTPPairingTask: PIN from user:" << m_Pin;
-            qDebug() << "PendingOTPPairingTask: Passphrase from user:" << m_Passphrase;
             
             // Generate a 16-byte salt
             QByteArray saltBytes(16, 0);
             for (int i = 0; i < 16; i++) {
-                saltBytes[i] = QRandomGenerator::global()->bounded(256);
+                saltBytes[i] = QRandomGenerator::system()->bounded(256);
             }
             QString saltStr = saltBytes.toHex();
             
@@ -973,9 +1123,6 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
             QCryptographicHash hash(QCryptographicHash::Sha256);
             hash.addData(plainText.toUtf8());
             QString otpHash = hash.result().toHex().toUpper();
-            
-            qDebug() << "PendingOTPPairingTask: Generated OTP hash:" << otpHash;
-            qDebug() << "PendingOTPPairingTask: Using salt:" << saltStr;
             
             // Build the pairing parameters - use consistent device name
             QString deviceName = QSysInfo::machineHostName();
@@ -994,7 +1141,8 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 pairingParams,
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             qDebug() << "PendingOTPPairingTask: Received response:" << pairingRequest;
@@ -1027,8 +1175,9 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                     QSslCertificate serverCert(serverCertBytes);
                     
                     if (!serverCert.isNull()) {
-                        // Set the server certificate for HTTPS requests
-                        m_Computer->serverCert = serverCert;
+                        // Pin the candidate certificate only in this request's NvHTTP
+                        // instance until the full handshake verifies it. m_Computer's
+                        // existing trust state must stay untouched on failure.
                         http.setServerCert(serverCert);
                         
                         qDebug() << "PendingOTPPairingTask: Server certificate obtained, preparing for full handshake";
@@ -1036,7 +1185,7 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                         qDebug() << "PendingOTPPairingTask: Server certificate obtained, performing full pairing handshake";
                         
                         // Complete the full pairing process like Android client does
-                        if (performFullPairingHandshake(http, saltStr, otpHash, m_Pin)) {
+                        if (performFullPairingHandshake(http, saltStr, otpHash, m_Pin, serverCertBytes)) {
                             // Lock the computer manager to update the computer's state atomically
                             QWriteLocker lock(&m_ComputerManager->m_Lock);
 

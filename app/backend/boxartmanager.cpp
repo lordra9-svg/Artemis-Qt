@@ -4,6 +4,35 @@
 #include <QImageReader>
 #include <QImageWriter>
 
+namespace {
+
+// The server-provided uniqueid is used as a directory name in the box-art
+// cache. Restrict it to a conservative charset and bounded length so it
+// cannot traverse outside the cache root. Valid NVIDIA UUIDs are hex digits
+// and hyphens, so they pass unchanged.
+bool isSafeCacheDirName(const QString& name)
+{
+    constexpr int MaxCacheDirNameLength = 128;
+    if (name.isEmpty() || name.size() > MaxCacheDirNameLength) {
+        return false;
+    }
+    if (name == "." || name == "..") {
+        return false;
+    }
+
+    for (const QChar& ch : name) {
+        const ushort u = ch.unicode();
+        const bool isAsciiLetter = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z');
+        const bool isAsciiDigit = (u >= '0' && u <= '9');
+        if (!isAsciiLetter && !isAsciiDigit && ch != '.' && ch != '_' && ch != '-') {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 BoxArtManager::BoxArtManager(QObject *parent) :
     QObject(parent),
     m_BoxArtDir(Path::getBoxArtCacheDir()),
@@ -22,15 +51,21 @@ BoxArtManager::BoxArtManager(QObject *parent) :
 QString
 BoxArtManager::getFilePathForBoxArt(NvComputer* computer, int appId)
 {
+    if (computer == nullptr || !isSafeCacheDirName(computer->uuid)) {
+        return QString();
+    }
+
     QDir dir = m_BoxArtDir;
 
-    // Create the cache directory if it did not already exist
-    if (!dir.exists(computer->uuid)) {
-        dir.mkdir(computer->uuid);
+    // Create this computer's cache directory if it did not already exist
+    if (!dir.mkpath(computer->uuid)) {
+        return QString();
     }
 
     // Change to this computer's box art cache folder
-    dir.cd(computer->uuid);
+    if (!dir.cd(computer->uuid)) {
+        return QString();
+    }
 
     // Try to open the cached file
     return dir.filePath(QString::number(appId) + ".png");
@@ -71,8 +106,13 @@ private:
 
 QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
 {
+    QString cachePath = getFilePathForBoxArt(computer, app.id);
+    if (cachePath.isEmpty()) {
+        return QUrl("qrc:/res/no_app_image.png");
+    }
+
     // Try to open the cached file if it exists and contains data
-    QFile cacheFile(getFilePathForBoxArt(computer, app.id));
+    QFile cacheFile(cachePath);
     if (cacheFile.exists() && cacheFile.size() > 0) {
         return QUrl::fromLocalFile(cacheFile.fileName());
     }
@@ -89,6 +129,10 @@ QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
 
 void BoxArtManager::deleteBoxArt(NvComputer* computer)
 {
+    if (computer == nullptr || !isSafeCacheDirName(computer->uuid)) {
+        return;
+    }
+
     QDir dir(Path::getBoxArtCacheDir());
 
     // Delete everything in this computer's box art directory
@@ -106,9 +150,13 @@ void BoxArtManager::handleBoxArtLoadComplete(NvComputer* computer, NvApp app, QU
 
 QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, int appId)
 {
+    QString cachePath = getFilePathForBoxArt(computer, appId);
+    if (cachePath.isEmpty()) {
+        return QUrl();
+    }
+
     NvHTTP http(computer);
 
-    QString cachePath = getFilePathForBoxArt(computer, appId);
     QImage image;
     try {
         image = http.getBoxArt(appId);
