@@ -182,7 +182,8 @@ void OTPPairingManager::sendOTPPairingRequest(NvComputer *computer, const QStrin
             http.m_BaseUrlHttp,
             "pair",
             pairingParams,
-            REQUEST_TIMEOUT_MS
+            REQUEST_TIMEOUT_MS,
+            NvHTTP::NVLL_NONE
         );
         qDebug() << "OTPPairingManager: HTTP request successful";
         

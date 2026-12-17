@@ -918,7 +918,8 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 challengeParams + "&updateState=1",
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             if (!challengeResp.contains("<paired>1</paired>")) {
@@ -1005,7 +1006,8 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 serverRespParams + "&updateState=1",
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             if (!serverResp.contains("<paired>1</paired>")) {
@@ -1060,7 +1062,8 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 pairingSecretParams + "&updateState=1",
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             if (!secretResp.contains("<paired>1</paired>")) {
@@ -1138,7 +1141,8 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                 http.m_BaseUrlHttp,
                 "pair",
                 pairingParams,
-                5000
+                5000,
+                NvHTTP::NVLL_NONE
             );
             
             qDebug() << "PendingOTPPairingTask: Received response:" << pairingRequest;
@@ -1171,8 +1175,9 @@ qDebug() << "PendingOTPPairingTask: Generated AES key from salt+PIN";
                     QSslCertificate serverCert(serverCertBytes);
                     
                     if (!serverCert.isNull()) {
-                        // Set the server certificate for HTTPS requests
-                        m_Computer->serverCert = serverCert;
+                        // Pin the candidate certificate only in this request's NvHTTP
+                        // instance until the full handshake verifies it. m_Computer's
+                        // existing trust state must stay untouched on failure.
                         http.setServerCert(serverCert);
                         
                         qDebug() << "PendingOTPPairingTask: Server certificate obtained, preparing for full handshake";
