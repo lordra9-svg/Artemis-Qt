@@ -31,7 +31,7 @@ NvPairingManager::NvPairingManager(NvComputer* computer) :
     m_Http(computer)
 {
     QByteArray cert = IdentityManager::get()->getCertificate();
-    BIO *bio = BIO_new_mem_buf(cert.data(), -1);
+    BIO *bio = BIO_new_mem_buf(cert.data(), static_cast<int>(cert.size()));
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     m_Cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
@@ -42,7 +42,7 @@ NvPairingManager::NvPairingManager(NvComputer* computer) :
     }
 
     QByteArray pk = IdentityManager::get()->getPrivateKey();
-    bio = BIO_new_mem_buf(pk.data(), -1);
+    bio = BIO_new_mem_buf(pk.data(), static_cast<int>(pk.size()));
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     m_PrivateKey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
@@ -62,9 +62,15 @@ NvPairingManager::~NvPairingManager()
 QByteArray
 NvPairingManager::generateRandomBytes(int length)
 {
-    char* data = static_cast<char*>(alloca(length));
-    RAND_bytes(reinterpret_cast<unsigned char*>(data), length);
-    return QByteArray(data, length);
+    if (length <= 0) {
+        return QByteArray();
+    }
+
+    QByteArray data(length, 0);
+    if (RAND_bytes(reinterpret_cast<unsigned char*>(data.data()), length) != 1) {
+        return QByteArray();
+    }
+    return data;
 }
 
 QByteArray
@@ -120,29 +126,43 @@ NvPairingManager::decrypt(const QByteArray& ciphertext, const QByteArray& key)
 QByteArray
 NvPairingManager::getSignatureFromPemCert(const QByteArray& certificate)
 {
+    if (certificate.isEmpty()) {
+        return QByteArray();
+    }
+
 #if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    BIO* bio = BIO_new_mem_buf(const_cast<char*>(certificate.data()), -1);
+    BIO* bio = BIO_new_mem_buf(const_cast<char*>(certificate.data()), static_cast<int>(certificate.size()));
 #else
-    BIO* bio = BIO_new_mem_buf(certificate.data(), -1);
+    BIO* bio = BIO_new_mem_buf(certificate.data(), static_cast<int>(certificate.size()));
 #endif
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
     BIO_free_all(bio);
+    if (cert == nullptr) {
+        qWarning() << "Failed to parse server certificate";
+        return QByteArray();
+    }
 
 #if (OPENSSL_VERSION_NUMBER < 0x10002000L)
     ASN1_BIT_STRING *asnSignature = cert->signature;
 #elif (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    ASN1_BIT_STRING *asnSignature;
+    ASN1_BIT_STRING *asnSignature = nullptr;
     X509_get0_signature(&asnSignature, NULL, cert);
 #else
-    const ASN1_BIT_STRING *asnSignature;
+    const ASN1_BIT_STRING *asnSignature = nullptr;
     X509_get0_signature(&asnSignature, NULL, cert);
 #endif
 
-    // ASN1_STRING is opaque in OpenSSL 4; these accessors work back to 1.1.0.
-    QByteArray signature(reinterpret_cast<const char*>(ASN1_STRING_get0_data(asnSignature)),
-                         asn1StringLength(asnSignature));
+    QByteArray signature;
+    if (asnSignature != nullptr) {
+        const unsigned char* signatureData = ASN1_STRING_get0_data(asnSignature);
+        int signatureLength = asn1StringLength(asnSignature);
+        if (signatureData != nullptr && signatureLength > 0) {
+            // ASN1_STRING is opaque in OpenSSL 4; these accessors work back to 1.1.0.
+            signature = QByteArray(reinterpret_cast<const char*>(signatureData), signatureLength);
+        }
+    }
 
     X509_free(cert);
 
@@ -152,31 +172,50 @@ NvPairingManager::getSignatureFromPemCert(const QByteArray& certificate)
 bool
 NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& signature, const QByteArray& serverCertificate)
 {
+    if (data.isEmpty() || signature.isEmpty() || serverCertificate.isEmpty()) {
+        return false;
+    }
+
 #if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    BIO* bio = BIO_new_mem_buf(const_cast<char*>(serverCertificate.data()), -1);
+    BIO* bio = BIO_new_mem_buf(const_cast<char*>(serverCertificate.data()), static_cast<int>(serverCertificate.size()));
 #else
-    BIO* bio = BIO_new_mem_buf(serverCertificate.data(), -1);
+    BIO* bio = BIO_new_mem_buf(serverCertificate.data(), static_cast<int>(serverCertificate.size()));
 #endif
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
     BIO_free_all(bio);
+    if (cert == nullptr) {
+        qWarning() << "Failed to parse server certificate";
+        return false;
+    }
 
     EVP_PKEY* pubKey = X509_get_pubkey(cert);
-    THROW_BAD_ALLOC_IF_NULL(pubKey);
+    if (pubKey == nullptr) {
+        qWarning() << "Failed to extract server public key";
+        X509_free(cert);
+        return false;
+    }
 
     EVP_MD_CTX* mdctx = EVP_MD_CTX_create();
-    THROW_BAD_ALLOC_IF_NULL(mdctx);
+    if (mdctx == nullptr) {
+        EVP_PKEY_free(pubKey);
+        X509_free(cert);
+        return false;
+    }
 
-    EVP_DigestVerifyInit(mdctx, nullptr, EVP_sha256(), nullptr, pubKey);
-    EVP_DigestVerifyUpdate(mdctx, data.data(), data.length());
-    int result = EVP_DigestVerifyFinal(mdctx, reinterpret_cast<unsigned char*>(const_cast<char*>(signature.data())), signature.length());
+    bool verified = false;
+    if (EVP_DigestVerifyInit(mdctx, nullptr, EVP_sha256(), nullptr, pubKey) == 1 &&
+        EVP_DigestVerifyUpdate(mdctx, data.data(), data.length()) == 1 &&
+        EVP_DigestVerifyFinal(mdctx, reinterpret_cast<unsigned char*>(const_cast<char*>(signature.data())), signature.length()) > 0) {
+        verified = true;
+    }
 
     EVP_PKEY_free(pubKey);
     EVP_MD_CTX_destroy(mdctx);
     X509_free(cert);
 
-    return result > 0;
+    return verified;
 }
 
 QByteArray
@@ -227,6 +266,10 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     QByteArray salt = generateRandomBytes(16);
+    if (salt.size() != 16) {
+        qCritical() << "Failed to generate pairing salt";
+        return PairState::FAILED;
+    }
     QByteArray saltedPin = saltPin(salt, pin);
 
     QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo).constData();
@@ -266,6 +309,11 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     m_Http.setServerCert(unverifiedServerCert);
 
     QByteArray randomChallenge = generateRandomBytes(16);
+    if (randomChallenge.size() != 16) {
+        qCritical() << "Failed to generate pairing challenge";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QByteArray encryptedChallenge = encrypt(randomChallenge, aesKey);
     QString challengeXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
                                                          "pair",
@@ -280,22 +328,45 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
         return PairState::FAILED;
     }
 
-    QByteArray challengeResponseData = decrypt(m_Http.getXmlStringFromHex(challengeXml, "challengeresponse"), aesKey);
+    QByteArray encryptedChallengeResponse = NvHTTP::getXmlStringFromHex(challengeXml, "challengeresponse");
+    if (encryptedChallengeResponse.isEmpty()) {
+        qCritical() << "Failed pairing at stage #2 (invalid challenge response)";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
+    QByteArray challengeResponseData = decrypt(encryptedChallengeResponse, aesKey);
+    if (challengeResponseData.size() < hashLength + 16) {
+        qCritical() << "Failed pairing at stage #2 (short challenge response)";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
+
     QByteArray clientSecretData = generateRandomBytes(16);
+    if (clientSecretData.size() != 16) {
+        qCritical() << "Failed to generate client pairing secret";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QByteArray challengeResponse;
-    QByteArray serverResponse(challengeResponseData.data(), hashLength);
+    QByteArray serverResponse(challengeResponseData.constData(), hashLength);
 
 #if (OPENSSL_VERSION_NUMBER < 0x10002000L)
     ASN1_BIT_STRING *asnSignature = m_Cert->signature;
 #elif (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    ASN1_BIT_STRING *asnSignature;
+    ASN1_BIT_STRING *asnSignature = nullptr;
     X509_get0_signature(&asnSignature, NULL, m_Cert);
 #else
-    const ASN1_BIT_STRING *asnSignature;
+    const ASN1_BIT_STRING *asnSignature = nullptr;
     X509_get0_signature(&asnSignature, NULL, m_Cert);
 #endif
 
-    challengeResponse.append(challengeResponseData.data() + hashLength, 16);
+    if (asnSignature == nullptr || ASN1_STRING_get0_data(asnSignature) == nullptr || asn1StringLength(asnSignature) <= 0) {
+        qCritical() << "Failed to read client certificate signature";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
+
+    challengeResponse.append(challengeResponseData.constData() + hashLength, 16);
     challengeResponse.append(reinterpret_cast<const char*>(ASN1_STRING_get0_data(asnSignature)),
                              asn1StringLength(asnSignature));
     challengeResponse.append(clientSecretData);
@@ -317,6 +388,11 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     QByteArray pairingSecret = NvHTTP::getXmlStringFromHex(respXml, "pairingsecret");
+    if (pairingSecret.size() <= 16) {
+        qCritical() << "Failed pairing at stage #3 (invalid pairing secret)";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QByteArray serverSecret = pairingSecret.left(16);
     QByteArray serverSignature = pairingSecret.mid(16);
 
