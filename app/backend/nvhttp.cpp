@@ -323,13 +323,22 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                 modes.append(NvDisplayMode());
             }
             else if (name == QString("Width")) {
-                modes.last().width = xmlReader.readElementText().toInt();
+                int width = xmlReader.readElementText().toInt();
+                if (!modes.isEmpty()) {
+                    modes.last().width = width;
+                }
             }
             else if (name == QString("Height")) {
-                modes.last().height = xmlReader.readElementText().toInt();
+                int height = xmlReader.readElementText().toInt();
+                if (!modes.isEmpty()) {
+                    modes.last().height = height;
+                }
             }
             else if (name == QString("RefreshRate")) {
-                modes.last().refreshRate = xmlReader.readElementText().toInt();
+                int refreshRate = xmlReader.readElementText().toInt();
+                if (!modes.isEmpty()) {
+                    modes.last().refreshRate = refreshRate;
+                }
             }
         }
     }
@@ -361,19 +370,34 @@ NvHTTP::getAppList()
                 apps.append(NvApp());
             }
             else if (name == QString("AppTitle")) {
-                apps.last().name = xmlReader.readElementText();
+                QString appTitle = xmlReader.readElementText();
+                if (!apps.isEmpty()) {
+                    apps.last().name = appTitle;
+                }
             }
             else if (name == QString("ID")) {
-                apps.last().id = xmlReader.readElementText().toInt();
+                int appId = xmlReader.readElementText().toInt();
+                if (!apps.isEmpty()) {
+                    apps.last().id = appId;
+                }
             }
             else if (name == QString("UUID")) {
-                apps.last().uuid = xmlReader.readElementText();
+                QString appUuid = xmlReader.readElementText();
+                if (!apps.isEmpty()) {
+                    apps.last().uuid = appUuid;
+                }
             }
             else if (name == QString("IsHdrSupported")) {
-                apps.last().hdrSupported = xmlReader.readElementText() == "1";
+                bool hdrSupported = xmlReader.readElementText() == "1";
+                if (!apps.isEmpty()) {
+                    apps.last().hdrSupported = hdrSupported;
+                }
             }
             else if (name == QString("IsAppCollectorGame")) {
-                apps.last().isAppCollectorGame = xmlReader.readElementText() == "1";
+                bool isAppCollectorGame = xmlReader.readElementText() == "1";
+                if (!apps.isEmpty()) {
+                    apps.last().isAppCollectorGame = isAppCollectorGame;
+                }
             }
         }
     }
