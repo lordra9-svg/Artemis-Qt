@@ -305,8 +305,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
     QByteArray saltedPin = saltPin(salt, pin);
 
-    QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo).constData();
-    aesKey.truncate(16);
+    QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo).left(16);
 
     QString getCert = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
                                                     "pair",
