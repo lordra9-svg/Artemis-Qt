@@ -7,6 +7,8 @@
 #include <QNetworkInterface>
 #include <QNetworkProxy>
 
+#include <exception>
+
 #define SER_NAME "hostname"
 #define SER_UUID "uuid"
 #define SER_MAC "mac"
@@ -166,12 +168,17 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
         this->maxLumaPixelsHEVC = 0;
     }
 
-    this->displayModes = NvHTTP::getDisplayModeList(serverInfo);
-    std::stable_sort(this->displayModes.begin(), this->displayModes.end(),
-                     [](const NvDisplayMode& mode1, const NvDisplayMode& mode2) {
-        return (uint64_t)mode1.width * mode1.height * mode1.refreshRate <
-                (uint64_t)mode2.width * mode2.height * mode2.refreshRate;
-    });
+    try {
+        this->displayModes = NvHTTP::getDisplayModeList(serverInfo);
+        std::stable_sort(this->displayModes.begin(), this->displayModes.end(),
+                         [](const NvDisplayMode& mode1, const NvDisplayMode& mode2) {
+            return (uint64_t)mode1.width * mode1.height * mode1.refreshRate <
+                    (uint64_t)mode2.width * mode2.height * mode2.refreshRate;
+        });
+    } catch (const std::exception& e) {
+        qWarning() << "Failed to parse display modes:" << e.what();
+        this->displayModes.clear();
+    }
 
     // We can get an IPv4 loopback address if we're using the GS IPv6 Forwarder
     this->localAddress = NvAddress(NvHTTP::getXmlString(serverInfo, "LocalIP"), http.httpPort());

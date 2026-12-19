@@ -1468,6 +1468,9 @@ private:
             newComputer = new NvComputer(http, serverInfo);
         } catch (...) {
             qWarning() << "Failed to parse server info for" << m_Address.toString();
+            if (!m_Mdns) {
+                emit computerAddCompleted(false, false);
+            }
             return;
         }
 
@@ -1496,6 +1499,9 @@ private:
             } catch (...) {
                 qWarning() << "Failed to parse HTTPS server info for" << m_Address.toString();
                 delete newComputer;
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
                 return;
             }
         }
