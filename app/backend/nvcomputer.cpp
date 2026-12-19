@@ -704,25 +704,56 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability() const
     }
 }
 
-void NvComputer::setRetainedDirectLaunchPreference(int appId, bool directLaunch)
+bool NvComputer::setRetainedDirectLaunchPreference(int appId,
+                                                     const QString& appUuid,
+                                                     bool directLaunch,
+                                                     bool liveAppPresent)
 {
-    // Caller must hold this->lock.
+    // Caller must hold this->lock. UUID is the app identity when known;
+    // otherwise fall back to the host's numeric app ID contract.
+    auto matchesSelectedIdentity = [&](const NvApp& pref) {
+        if (!appUuid.isEmpty()) {
+            return !pref.uuid.isEmpty() && pref.uuid == appUuid;
+        }
+        return pref.id == appId;
+    };
+
+    if (!directLaunch) {
+        for (int i = retainedAppPreferences.size() - 1; i >= 0; i--) {
+            NvApp& pref = retainedAppPreferences[i];
+            if (!matchesSelectedIdentity(pref)) {
+                continue;
+            }
+            pref.directLaunch = false;
+            if (!pref.hidden && !pref.directLaunch) {
+                retainedAppPreferences.removeAt(i);
+            }
+        }
+        return true;
+    }
+
+    QVector<int> targets;
+    for (int i = 0; i < retainedAppPreferences.size(); i++) {
+        if (matchesSelectedIdentity(retainedAppPreferences[i])) {
+            targets.append(i);
+        }
+    }
+
+    if (!liveAppPresent && targets.size() != 1) {
+        // A stale UI row cannot replace the retained selection unless its
+        // selected identity maps unambiguously to a retained entry.
+        return false;
+    }
+
+    const int targetIndex = targets.size() == 1 ? targets[0] : -1;
     for (int i = retainedAppPreferences.size() - 1; i >= 0; i--) {
         NvApp& pref = retainedAppPreferences[i];
-        if (directLaunch) {
-            pref.directLaunch = pref.id == appId;
-        }
-        else if (pref.id == appId) {
-            pref.directLaunch = false;
-        }
-        else {
-            continue;
-        }
-
+        pref.directLaunch = i == targetIndex;
         if (!pref.hidden && !pref.directLaunch) {
             retainedAppPreferences.removeAt(i);
         }
     }
+    return true;
 }
 
 bool NvComputer::updateAppList(QVector<NvApp> newAppList) {

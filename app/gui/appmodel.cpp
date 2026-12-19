@@ -227,35 +227,46 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
 void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
-    int appId = m_VisibleApps.at(appIndex).id;
+    const NvApp selectedApp = m_VisibleApps.at(appIndex);
+    const int appId = selectedApp.id;
+    const QString appUuid = selectedApp.uuid;
 
     {
         QWriteLocker lock(&m_Computer->lock);
 
+        auto matchesLiveApp = [&](const NvApp& app) {
+            if (app.id != appId) {
+                return false;
+            }
+            if (!appUuid.isEmpty() && !app.uuid.isEmpty() && app.uuid != appUuid) {
+                return false;
+            }
+            return true;
+        };
+
         bool appExists = false;
         for (const NvApp& app : m_Computer->appList) {
-            if (app.id == appId) {
+            if (matchesLiveApp(app)) {
                 appExists = true;
                 break;
             }
         }
-        if (!appExists) {
+
+        if (!m_Computer->setRetainedDirectLaunchPreference(appId, appUuid, directLaunch, appExists)) {
             return;
         }
 
         for (NvApp& app : m_Computer->appList) {
             if (directLaunch) {
-                // Clear direct launch from all other live apps and set it
-                // on every live row sharing the selected app ID.
-                app.directLaunch = app.id == appId;
+                // Clear direct launch from all other live apps and select
+                // only the chosen live app identity.
+                app.directLaunch = matchesLiveApp(app);
             }
             else if (app.id == appId) {
                 // Clear direct launch on all live rows sharing this app ID.
                 app.directLaunch = false;
             }
         }
-
-        m_Computer->setRetainedDirectLaunchPreference(appId, directLaunch);
     }
 
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);
