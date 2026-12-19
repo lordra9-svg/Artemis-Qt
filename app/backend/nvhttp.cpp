@@ -318,13 +318,14 @@ NvHTTP::getDisplayModeList(QString serverInfo)
 {
     QXmlStreamReader xmlReader(serverInfo);
     QVector<NvDisplayMode> modes;
+    QSet<QString> seenModeFields;
     int depth = 0;
     int currentModeDepth = -1;
     QString fieldName;
     QString fieldText;
     int fieldDepth = -1;
     auto isValidMode = [](const NvDisplayMode& mode) {
-        return mode.width > 0 && mode.height > 0 && mode.refreshRate > 0;
+        return mode.width > 0 && mode.height > 0 && mode.refreshRate >= 0;
     };
 
     while (!xmlReader.atEnd()) {
@@ -343,6 +344,7 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                 }
                 modes.append(NvDisplayMode());
                 currentModeDepth = depth;
+                seenModeFields.clear();
                 fieldName.clear();
                 fieldText.clear();
                 fieldDepth = -1;
@@ -352,7 +354,13 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                      (name == QString("Width") ||
                       name == QString("Height") ||
                       name == QString("RefreshRate"))) {
-                fieldName = name.toString();
+                const QString modeField = name.toString();
+                if (seenModeFields.contains(modeField)) {
+                    qWarning() << "Duplicate display mode field in XML:" << modeField;
+                    throw std::runtime_error("Invalid display mode XML");
+                }
+                seenModeFields.insert(modeField);
+                fieldName = modeField;
                 fieldText.clear();
                 fieldDepth = depth;
             }
@@ -408,7 +416,7 @@ NvHTTP::getAppList()
 
     QXmlStreamReader xmlReader(appxml);
     QVector<NvApp> apps;
-    QSet<int> seenAppIds;
+    QSet<QString> seenAppFields;
     int depth = 0;
     int currentAppDepth = -1;
     QString fieldName;
@@ -430,6 +438,7 @@ NvHTTP::getAppList()
                 }
                 apps.append(NvApp());
                 currentAppDepth = depth;
+                seenAppFields.clear();
                 fieldName.clear();
                 fieldText.clear();
                 fieldDepth = -1;
@@ -441,7 +450,13 @@ NvHTTP::getAppList()
                       name == QString("UUID") ||
                       name == QString("IsHdrSupported") ||
                       name == QString("IsAppCollectorGame"))) {
-                fieldName = name.toString();
+                const QString appField = name.toString();
+                if (seenAppFields.contains(appField)) {
+                    qWarning() << "Duplicate app field in applist XML:" << appField;
+                    throw std::runtime_error("Invalid applist XML");
+                }
+                seenAppFields.insert(appField);
+                fieldName = appField;
                 fieldText.clear();
                 fieldDepth = depth;
             }
@@ -470,17 +485,9 @@ NvHTTP::getAppList()
                 fieldDepth = -1;
             }
             if (currentAppDepth == depth) {
-                if (!apps.isEmpty()) {
-                    NvApp& app = apps.last();
-                    if (!app.isInitialized()) {
-                        qWarning() << "Invalid applist XML";
-                        throw std::runtime_error("Invalid applist XML");
-                    }
-                    if (seenAppIds.contains(app.id)) {
-                        qWarning() << "Duplicate app ID in applist XML:" << app.id;
-                        throw std::runtime_error("Invalid applist XML");
-                    }
-                    seenAppIds.insert(app.id);
+                if (!apps.isEmpty() && !apps.last().isInitialized()) {
+                    qWarning() << "Invalid applist XML";
+                    throw std::runtime_error("Invalid applist XML");
                 }
                 currentAppDepth = -1;
             }
