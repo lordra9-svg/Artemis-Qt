@@ -232,17 +232,26 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
     {
         QWriteLocker lock(&m_Computer->lock);
 
+        bool appExists = false;
+        for (const NvApp& app : m_Computer->appList) {
+            if (app.id == appId) {
+                appExists = true;
+                break;
+            }
+        }
+        if (!appExists) {
+            return;
+        }
+
         for (NvApp& app : m_Computer->appList) {
             if (directLaunch) {
-                // We must clear direct launch from all other apps
-                // to set it on the new app.
+                // Clear direct launch from all other live apps and set it
+                // on every live row sharing the selected app ID.
                 app.directLaunch = app.id == appId;
             }
             else if (app.id == appId) {
-                // If we're clearing direct launch, we're done once we
-                // find our matching app ID.
+                // Clear direct launch on all live rows sharing this app ID.
                 app.directLaunch = false;
-                break;
             }
         }
 
