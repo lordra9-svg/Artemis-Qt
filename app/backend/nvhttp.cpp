@@ -106,7 +106,12 @@ NvHTTP::parseQuad(QString quad)
     ret.reserve(parts.length());
     for (int i = 0; i < parts.length(); i++)
     {
-        ret.append(parts.at(i).toInt());
+        bool ok = false;
+        const int value = parts.at(i).toInt(&ok);
+        if (!ok) {
+            return QVector<int>();
+        }
+        ret.append(value);
     }
 
     return ret;

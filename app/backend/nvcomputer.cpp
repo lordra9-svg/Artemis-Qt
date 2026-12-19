@@ -29,6 +29,13 @@
 
 namespace {
 
+// GameStream host catalog identity contract:
+// - A unique non-empty UUID identifies an app when present.
+// - When UUID is absent/ambiguous, the host numeric app ID is the identity
+//   contract for retained preferences.
+// - Known UUIDs are preserved when catalogs omit UUIDs, and numeric-ID
+//   fallback is rejected when both sides carry different known UUIDs.
+
 void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& apps)
 {
     if (apps.isEmpty()) {
@@ -60,7 +67,7 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         const NvApp& app = apps[appIndex];
         NvApp& pref = retained[prefIndex];
         pref.id = app.id;
-        if (!app.uuid.isEmpty()) {
+        if (pref.uuid.isEmpty() && !app.uuid.isEmpty() && appUuidCounts.value(app.uuid) == 1) {
             pref.uuid = app.uuid;
         }
         pref.hidden = app.hidden;
@@ -128,7 +135,7 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         }
         NvApp pref;
         pref.id = app.id;
-        pref.uuid = app.uuid;
+        pref.uuid = uuidUnique ? app.uuid : QString();
         pref.hidden = app.hidden;
         pref.directLaunch = app.directLaunch;
         retained.append(pref);
@@ -699,10 +706,11 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability() const
 
 void NvComputer::setRetainedDirectLaunchPreference(int appId, bool directLaunch)
 {
+    // Caller must hold this->lock.
     for (int i = retainedAppPreferences.size() - 1; i >= 0; i--) {
         NvApp& pref = retainedAppPreferences[i];
         if (directLaunch) {
-            pref.directLaunch = false;
+            pref.directLaunch = pref.id == appId;
         }
         else if (pref.id == appId) {
             pref.directLaunch = false;
