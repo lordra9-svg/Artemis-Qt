@@ -1496,6 +1496,11 @@ private:
             try {
                 NvComputer httpsComputer(http, serverInfo);
                 newComputer->update(httpsComputer);
+                // Do not promote unauthenticated HTTP bootstrap modes. Replace them
+                // with the pinned HTTPS result (empty if parsing was rejected or the
+                // authenticated list is empty). For existing hosts, an empty result
+                // leaves cached modes intact because update() ignores empty lists.
+                newComputer->displayModes = httpsComputer.displayModes;
             } catch (...) {
                 qWarning() << "Failed to parse HTTPS server info for" << m_Address.toString();
                 delete newComputer;
