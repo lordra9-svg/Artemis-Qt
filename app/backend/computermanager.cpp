@@ -66,16 +66,21 @@ private:
             return false;
         }
 
-        NvComputer newState(http, serverInfo);
+        try {
+            NvComputer newState(http, serverInfo);
 
-        // Ensure the machine that responded is the one we intended to contact
-        if (m_Computer->uuid != newState.uuid) {
-            qInfo() << "Found unexpected PC" << newState.name << "looking for" << m_Computer->name;
+            // Ensure the machine that responded is the one we intended to contact
+            if (m_Computer->uuid != newState.uuid) {
+                qInfo() << "Found unexpected PC" << newState.name << "looking for" << m_Computer->name;
+                return false;
+            }
+
+            changed = m_Computer->update(newState);
+            return true;
+        } catch (...) {
+            qWarning() << "Failed to parse server info for" << m_Computer->name;
             return false;
         }
-
-        changed = m_Computer->update(newState);
-        return true;
     }
 
     bool updateAppList(bool& changed)
@@ -1458,7 +1463,13 @@ private:
         }
 
         // Create initial newComputer using HTTP serverinfo with no pinned cert
-        NvComputer* newComputer = new NvComputer(http, serverInfo);
+        NvComputer* newComputer;
+        try {
+            newComputer = new NvComputer(http, serverInfo);
+        } catch (...) {
+            qWarning() << "Failed to parse server info for" << m_Address.toString();
+            return;
+        }
 
         // Check if we have a record of this host UUID to pull the pinned cert
         NvComputer* existingComputer;
@@ -1479,8 +1490,14 @@ private:
             }
 
             // Update the polled computer with the HTTPS information
-            NvComputer httpsComputer(http, serverInfo);
-            newComputer->update(httpsComputer);
+            try {
+                NvComputer httpsComputer(http, serverInfo);
+                newComputer->update(httpsComputer);
+            } catch (...) {
+                qWarning() << "Failed to parse HTTPS server info for" << m_Address.toString();
+                delete newComputer;
+                return;
+            }
         }
 
         // Update addresses depending on the context
