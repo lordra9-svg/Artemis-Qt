@@ -17,6 +17,9 @@
 #include <QNetworkProxy>
 #include <QSysInfo>
 #include <QRandomGenerator>
+#include <QSet>
+
+#include <stdexcept>
 
 #define FAST_FAIL_TIMEOUT_MS 2000
 #define REQUEST_TIMEOUT_MS 5000
@@ -315,23 +318,87 @@ NvHTTP::getDisplayModeList(QString serverInfo)
 {
     QXmlStreamReader xmlReader(serverInfo);
     QVector<NvDisplayMode> modes;
+    QSet<QString> seenModeFields;
+    int depth = 0;
+    int currentModeDepth = -1;
+    QString fieldName;
+    QString fieldText;
+    int fieldDepth = -1;
+    auto isValidMode = [](const NvDisplayMode& mode) {
+        return mode.width > 0 && mode.height > 0 && mode.refreshRate >= 0;
+    };
 
     while (!xmlReader.atEnd()) {
-        while (xmlReader.readNextStartElement()) {
+        const auto token = xmlReader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            if (fieldDepth >= 0) {
+                qWarning() << "Unexpected nested markup in display mode XML";
+                throw std::runtime_error("Invalid display mode XML");
+            }
+            ++depth;
             auto name = xmlReader.name();
             if (name == QString("DisplayMode")) {
+                if (currentModeDepth >= 0) {
+                    qWarning() << "Invalid display mode XML";
+                    throw std::runtime_error("Invalid display mode XML");
+                }
                 modes.append(NvDisplayMode());
+                currentModeDepth = depth;
+                seenModeFields.clear();
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("Width")) {
-                modes.last().width = xmlReader.readElementText().toInt();
-            }
-            else if (name == QString("Height")) {
-                modes.last().height = xmlReader.readElementText().toInt();
-            }
-            else if (name == QString("RefreshRate")) {
-                modes.last().refreshRate = xmlReader.readElementText().toInt();
+            else if (currentModeDepth >= 0 &&
+                     depth == currentModeDepth + 1 &&
+                     (name == QString("Width") ||
+                      name == QString("Height") ||
+                      name == QString("RefreshRate"))) {
+                const QString modeField = name.toString();
+                if (seenModeFields.contains(modeField)) {
+                    qWarning() << "Duplicate display mode field in XML:" << modeField;
+                    throw std::runtime_error("Invalid display mode XML");
+                }
+                seenModeFields.insert(modeField);
+                fieldName = modeField;
+                fieldText.clear();
+                fieldDepth = depth;
             }
         }
+        else if (token == QXmlStreamReader::EndElement) {
+            if (fieldDepth == depth && !fieldName.isEmpty()) {
+                if (currentModeDepth >= 0 && depth == currentModeDepth + 1 && !modes.isEmpty()) {
+                    if (fieldName == QString("Width")) {
+                        modes.last().width = fieldText.toInt();
+                    }
+                    else if (fieldName == QString("Height")) {
+                        modes.last().height = fieldText.toInt();
+                    }
+                    else if (fieldName == QString("RefreshRate")) {
+                        modes.last().refreshRate = fieldText.toInt();
+                    }
+                }
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
+            }
+            if (currentModeDepth == depth) {
+                if (!modes.isEmpty() && !isValidMode(modes.last())) {
+                    qWarning() << "Invalid display mode XML";
+                    throw std::runtime_error("Invalid display mode XML");
+                }
+                currentModeDepth = -1;
+            }
+            --depth;
+        }
+        else if (xmlReader.isCharacters() && fieldDepth >= 0 && depth == fieldDepth) {
+            fieldText += xmlReader.text();
+        }
+    }
+
+    if (currentModeDepth >= 0 || xmlReader.hasError()) {
+        qWarning() << "Malformed or truncated display mode XML";
+        throw std::runtime_error("Invalid display mode XML");
     }
 
     return modes;
@@ -349,33 +416,91 @@ NvHTTP::getAppList()
 
     QXmlStreamReader xmlReader(appxml);
     QVector<NvApp> apps;
+    QSet<QString> seenAppFields;
+    int depth = 0;
+    int currentAppDepth = -1;
+    QString fieldName;
+    QString fieldText;
+    int fieldDepth = -1;
     while (!xmlReader.atEnd()) {
-        while (xmlReader.readNextStartElement()) {
+        const auto token = xmlReader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            if (fieldDepth >= 0) {
+                qWarning() << "Unexpected nested markup in applist XML";
+                throw std::runtime_error("Invalid applist XML");
+            }
+            ++depth;
             auto name = xmlReader.name();
             if (name == QString("App")) {
-                // We must have a valid app before advancing to the next one
-                if (!apps.isEmpty() && !apps.last().isInitialized()) {
+                if (currentAppDepth >= 0) {
                     qWarning() << "Invalid applist XML";
                     throw std::runtime_error("Invalid applist XML");
                 }
                 apps.append(NvApp());
+                currentAppDepth = depth;
+                seenAppFields.clear();
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("AppTitle")) {
-                apps.last().name = xmlReader.readElementText();
-            }
-            else if (name == QString("ID")) {
-                apps.last().id = xmlReader.readElementText().toInt();
-            }
-            else if (name == QString("UUID")) {
-                apps.last().uuid = xmlReader.readElementText();
-            }
-            else if (name == QString("IsHdrSupported")) {
-                apps.last().hdrSupported = xmlReader.readElementText() == "1";
-            }
-            else if (name == QString("IsAppCollectorGame")) {
-                apps.last().isAppCollectorGame = xmlReader.readElementText() == "1";
+            else if (currentAppDepth >= 0 &&
+                     depth == currentAppDepth + 1 &&
+                     (name == QString("AppTitle") ||
+                      name == QString("ID") ||
+                      name == QString("UUID") ||
+                      name == QString("IsHdrSupported") ||
+                      name == QString("IsAppCollectorGame"))) {
+                const QString appField = name.toString();
+                if (seenAppFields.contains(appField)) {
+                    qWarning() << "Duplicate app field in applist XML:" << appField;
+                    throw std::runtime_error("Invalid applist XML");
+                }
+                seenAppFields.insert(appField);
+                fieldName = appField;
+                fieldText.clear();
+                fieldDepth = depth;
             }
         }
+        else if (token == QXmlStreamReader::EndElement) {
+            if (fieldDepth == depth && !fieldName.isEmpty()) {
+                if (currentAppDepth >= 0 && depth == currentAppDepth + 1 && !apps.isEmpty()) {
+                    if (fieldName == QString("AppTitle")) {
+                        apps.last().name = fieldText;
+                    }
+                    else if (fieldName == QString("ID")) {
+                        apps.last().id = fieldText.toInt();
+                    }
+                    else if (fieldName == QString("UUID")) {
+                        apps.last().uuid = fieldText;
+                    }
+                    else if (fieldName == QString("IsHdrSupported")) {
+                        apps.last().hdrSupported = fieldText == "1";
+                    }
+                    else if (fieldName == QString("IsAppCollectorGame")) {
+                        apps.last().isAppCollectorGame = fieldText == "1";
+                    }
+                }
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
+            }
+            if (currentAppDepth == depth) {
+                if (!apps.isEmpty() && !apps.last().isInitialized()) {
+                    qWarning() << "Invalid applist XML";
+                    throw std::runtime_error("Invalid applist XML");
+                }
+                currentAppDepth = -1;
+            }
+            --depth;
+        }
+        else if (xmlReader.isCharacters() && fieldDepth >= 0 && depth == fieldDepth) {
+            fieldText += xmlReader.text();
+        }
+    }
+
+    if (currentAppDepth >= 0 || xmlReader.hasError()) {
+        qWarning() << "Malformed or truncated applist XML";
+        throw std::runtime_error("Invalid applist XML");
     }
 
     return apps;

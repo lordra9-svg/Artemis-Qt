@@ -33,19 +33,20 @@ class GfeHttpResponseException : public std::exception
 public:
     GfeHttpResponseException(int statusCode, QString message) :
         m_StatusCode(statusCode),
-        m_StatusMessage(message)
+        m_StatusMessage(message),
+        m_StatusMessageUtf8(message.toUtf8())
     {
 
     }
 
     const char* what() const throw()
     {
-        return m_StatusMessage.toLatin1();
+        return m_StatusMessageUtf8.constData();
     }
 
     const char* getStatusMessage() const
     {
-        return m_StatusMessage.toLatin1();
+        return m_StatusMessageUtf8.constData();
     }
 
     int getStatusCode() const
@@ -61,6 +62,7 @@ public:
 private:
     int m_StatusCode;
     QString m_StatusMessage;
+    QByteArray m_StatusMessageUtf8;
 };
 
 class QtNetworkReplyException : public std::exception
@@ -68,19 +70,20 @@ class QtNetworkReplyException : public std::exception
 public:
     QtNetworkReplyException(QNetworkReply::NetworkError error, QString errorText) :
         m_Error(error),
-        m_ErrorText(errorText)
+        m_ErrorText(errorText),
+        m_ErrorTextUtf8(errorText.toUtf8())
     {
 
     }
 
     const char* what() const throw()
     {
-        return m_ErrorText.toLatin1();
+        return m_ErrorTextUtf8.constData();
     }
 
     const char* getErrorText() const
     {
-        return m_ErrorText.toLatin1();
+        return m_ErrorTextUtf8.constData();
     }
 
     QNetworkReply::NetworkError getError() const
@@ -96,6 +99,7 @@ public:
 private:
     QNetworkReply::NetworkError m_Error;
     QString m_ErrorText;
+    QByteArray m_ErrorTextUtf8;
 };
 
 class NvHTTP : public QObject
