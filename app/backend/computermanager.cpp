@@ -1506,6 +1506,7 @@ private:
         }
 
         // Fetch serverinfo again over HTTPS with the pinned cert
+        bool httpsModesReplaced = false;
         if (existingComputer != nullptr) {
             Q_ASSERT(http.httpsPort() != 0);
             serverInfo = fetchServerInfo(http);
@@ -1522,6 +1523,7 @@ private:
                 // authenticated list is empty). For existing hosts, an empty result
                 // leaves cached modes intact because update() ignores empty lists.
                 newComputer->displayModes = httpsComputer.displayModes;
+                httpsModesReplaced = true;
             } catch (...) {
                 qWarning() << "Failed to parse HTTPS server info for" << m_Address.toString();
                 if (!m_Mdns) {
@@ -1595,6 +1597,12 @@ private:
             }
 
             if (existingComputer != nullptr) {
+                // If another add inserted this UUID before we could run the
+                // pinned HTTPS fetch, never promote unauthenticated HTTP modes.
+                if (!httpsModesReplaced) {
+                    newComputer->displayModes.clear();
+                }
+
                 // Fold it into the existing PC
                 bool changed = existingComputer->update(*newComputer);
                 newComputer.reset();
