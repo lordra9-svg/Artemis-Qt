@@ -73,6 +73,9 @@ public:
     bool
     isEqualSerialized(const NvComputer& that) const;
 
+    void
+    setRetainedDirectLaunchPreference(int appId, bool directLaunch);
+
     enum PairState
     {
         PS_UNKNOWN,

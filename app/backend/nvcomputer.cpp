@@ -60,7 +60,9 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         const NvApp& app = apps[appIndex];
         NvApp& pref = retained[prefIndex];
         pref.id = app.id;
-        pref.uuid = app.uuid;
+        if (!app.uuid.isEmpty()) {
+            pref.uuid = app.uuid;
+        }
         pref.hidden = app.hidden;
         pref.directLaunch = app.directLaunch;
         matchedApp[appIndex] = 1;
@@ -93,8 +95,12 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
             continue;
         }
+        const QString& appUuid = apps[i].uuid;
         for (int j = 0; j < retained.size(); j++) {
             if (!matchedPref[j] && retained[j].id == id) {
+                if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
+                    continue;
+                }
                 applyAppToPref(i, j);
                 break;
             }
@@ -181,8 +187,12 @@ void applyRetainedAppPreferences(const QVector<NvApp>& retained, QVector<NvApp>&
         if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
             continue;
         }
+        const QString& appUuid = apps[i].uuid;
         for (int j = 0; j < retained.size(); j++) {
             if (!matchedPref[j] && retained[j].id == id) {
+                if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
+                    continue;
+                }
                 apps[i].hidden = retained[j].hidden;
                 apps[i].directLaunch = retained[j].directLaunch;
                 matchedPref[j] = 1;
@@ -287,7 +297,7 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
         settings.endArray();
     }
 
-    if (serializeApps) {
+    {
         QVector<NvApp> persistedPreferences = retainedAppPreferences;
         syncRetainedAppPreferences(persistedPreferences, appList);
         settings.remove(SER_APPPREFS);
@@ -684,6 +694,26 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability() const
         // If we fail to connect, just pretend that it's not a VPN
         qWarning() << "Unable to check for reachability within 3 seconds";
         return ReachabilityType::RI_UNKNOWN;
+    }
+}
+
+void NvComputer::setRetainedDirectLaunchPreference(int appId, bool directLaunch)
+{
+    for (int i = retainedAppPreferences.size() - 1; i >= 0; i--) {
+        NvApp& pref = retainedAppPreferences[i];
+        if (directLaunch) {
+            pref.directLaunch = false;
+        }
+        else if (pref.id == appId) {
+            pref.directLaunch = false;
+        }
+        else {
+            continue;
+        }
+
+        if (!pref.hidden && !pref.directLaunch) {
+            retainedAppPreferences.removeAt(i);
+        }
     }
 }
 

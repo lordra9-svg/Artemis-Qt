@@ -245,6 +245,8 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
                 break;
             }
         }
+
+        m_Computer->setRetainedDirectLaunchPreference(appId, directLaunch);
     }
 
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);
