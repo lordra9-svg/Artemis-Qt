@@ -315,18 +315,20 @@ NvHTTP::getDisplayModeList(QString serverInfo)
 {
     QXmlStreamReader xmlReader(serverInfo);
     QVector<NvDisplayMode> modes;
+    int depth = 0;
     int currentModeDepth = -1;
+    QString fieldName;
+    QString fieldText;
+    int fieldDepth = -1;
     auto isValidMode = [](const NvDisplayMode& mode) {
         return mode.width > 0 && mode.height > 0 && mode.refreshRate > 0;
     };
 
     while (!xmlReader.atEnd()) {
-        while (xmlReader.readNextStartElement()) {
+        const auto token = xmlReader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            ++depth;
             auto name = xmlReader.name();
-            const int depth = xmlReader.depth();
-            if (currentModeDepth >= depth) {
-                currentModeDepth = -1;
-            }
             if (name == QString("DisplayMode")) {
                 if (!modes.isEmpty() && !isValidMode(modes.last())) {
                     qWarning() << "Ignoring invalid display mode XML";
@@ -334,29 +336,51 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                 }
                 modes.append(NvDisplayMode());
                 currentModeDepth = depth;
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("Width")) {
-                int width = xmlReader.readElementText().toInt();
-                if (currentModeDepth >= 0 && !modes.isEmpty()) {
-                    modes.last().width = width;
+            else if (currentModeDepth >= 0 &&
+                     (name == QString("Width") ||
+                      name == QString("Height") ||
+                      name == QString("RefreshRate"))) {
+                fieldName = name.toString();
+                fieldText.clear();
+                fieldDepth = depth;
+            }
+        }
+        else if (token == QXmlStreamReader::EndElement) {
+            if (fieldDepth == depth && !fieldName.isEmpty()) {
+                if (currentModeDepth >= 0 && depth > currentModeDepth && !modes.isEmpty()) {
+                    if (fieldName == QString("Width")) {
+                        modes.last().width = fieldText.toInt();
+                    }
+                    else if (fieldName == QString("Height")) {
+                        modes.last().height = fieldText.toInt();
+                    }
+                    else if (fieldName == QString("RefreshRate")) {
+                        modes.last().refreshRate = fieldText.toInt();
+                    }
                 }
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("Height")) {
-                int height = xmlReader.readElementText().toInt();
-                if (currentModeDepth >= 0 && !modes.isEmpty()) {
-                    modes.last().height = height;
+            if (currentModeDepth == depth) {
+                if (!modes.isEmpty() && !isValidMode(modes.last())) {
+                    qWarning() << "Ignoring invalid display mode XML";
+                    modes.removeLast();
                 }
+                currentModeDepth = -1;
             }
-            else if (name == QString("RefreshRate")) {
-                int refreshRate = xmlReader.readElementText().toInt();
-                if (currentModeDepth >= 0 && !modes.isEmpty()) {
-                    modes.last().refreshRate = refreshRate;
-                }
-            }
+            --depth;
+        }
+        else if (xmlReader.isCharacters() && fieldDepth >= 0 && depth == fieldDepth) {
+            fieldText += xmlReader.text();
         }
     }
 
-    if (!modes.isEmpty() && !isValidMode(modes.last())) {
+    if (currentModeDepth >= 0 && !modes.isEmpty() && !isValidMode(modes.last())) {
         qWarning() << "Ignoring invalid display mode XML";
         modes.removeLast();
     }
@@ -376,59 +400,79 @@ NvHTTP::getAppList()
 
     QXmlStreamReader xmlReader(appxml);
     QVector<NvApp> apps;
+    int depth = 0;
     int currentAppDepth = -1;
+    QString fieldName;
+    QString fieldText;
+    int fieldDepth = -1;
     while (!xmlReader.atEnd()) {
-        while (xmlReader.readNextStartElement()) {
+        const auto token = xmlReader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            ++depth;
             auto name = xmlReader.name();
-            const int depth = xmlReader.depth();
-            if (currentAppDepth >= depth) {
-                currentAppDepth = -1;
-            }
             if (name == QString("App")) {
                 // We must have a valid app before advancing to the next one
                 if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Invalid applist XML";
-                    throw std::runtime_error("Invalid applist XML");
+                    qWarning() << "Ignoring invalid applist XML entry";
+                    apps.removeLast();
                 }
                 apps.append(NvApp());
                 currentAppDepth = depth;
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("AppTitle")) {
-                QString appTitle = xmlReader.readElementText();
-                if (currentAppDepth >= 0 && !apps.isEmpty()) {
-                    apps.last().name = appTitle;
+            else if (currentAppDepth >= 0 &&
+                     (name == QString("AppTitle") ||
+                      name == QString("ID") ||
+                      name == QString("UUID") ||
+                      name == QString("IsHdrSupported") ||
+                      name == QString("IsAppCollectorGame"))) {
+                fieldName = name.toString();
+                fieldText.clear();
+                fieldDepth = depth;
+            }
+        }
+        else if (token == QXmlStreamReader::EndElement) {
+            if (fieldDepth == depth && !fieldName.isEmpty()) {
+                if (currentAppDepth >= 0 && depth > currentAppDepth && !apps.isEmpty()) {
+                    if (fieldName == QString("AppTitle")) {
+                        apps.last().name = fieldText;
+                    }
+                    else if (fieldName == QString("ID")) {
+                        apps.last().id = fieldText.toInt();
+                    }
+                    else if (fieldName == QString("UUID")) {
+                        apps.last().uuid = fieldText;
+                    }
+                    else if (fieldName == QString("IsHdrSupported")) {
+                        apps.last().hdrSupported = fieldText == "1";
+                    }
+                    else if (fieldName == QString("IsAppCollectorGame")) {
+                        apps.last().isAppCollectorGame = fieldText == "1";
+                    }
                 }
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("ID")) {
-                int appId = xmlReader.readElementText().toInt();
-                if (currentAppDepth >= 0 && !apps.isEmpty()) {
-                    apps.last().id = appId;
+            if (currentAppDepth == depth) {
+                if (!apps.isEmpty() && !apps.last().isInitialized()) {
+                    qWarning() << "Ignoring invalid applist XML entry";
+                    apps.removeLast();
                 }
+                currentAppDepth = -1;
             }
-            else if (name == QString("UUID")) {
-                QString appUuid = xmlReader.readElementText();
-                if (currentAppDepth >= 0 && !apps.isEmpty()) {
-                    apps.last().uuid = appUuid;
-                }
-            }
-            else if (name == QString("IsHdrSupported")) {
-                bool hdrSupported = xmlReader.readElementText() == "1";
-                if (currentAppDepth >= 0 && !apps.isEmpty()) {
-                    apps.last().hdrSupported = hdrSupported;
-                }
-            }
-            else if (name == QString("IsAppCollectorGame")) {
-                bool isAppCollectorGame = xmlReader.readElementText() == "1";
-                if (currentAppDepth >= 0 && !apps.isEmpty()) {
-                    apps.last().isAppCollectorGame = isAppCollectorGame;
-                }
-            }
+            --depth;
+        }
+        else if (xmlReader.isCharacters() && fieldDepth >= 0 && depth == fieldDepth) {
+            fieldText += xmlReader.text();
         }
     }
 
-    if (!apps.isEmpty() && !apps.last().isInitialized()) {
-        qWarning() << "Invalid applist XML";
-        throw std::runtime_error("Invalid applist XML");
+    if (currentAppDepth >= 0 && !apps.isEmpty() && !apps.last().isInitialized()) {
+        qWarning() << "Ignoring invalid applist XML entry";
+        apps.removeLast();
     }
 
     return apps;
