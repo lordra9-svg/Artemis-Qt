@@ -123,4 +123,5 @@ public:
 
 private:
     uint16_t externalPort;
+    QVector<NvApp> retainedAppPreferences;
 };

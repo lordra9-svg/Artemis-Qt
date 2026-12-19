@@ -22,9 +22,178 @@
 #define SER_IPV6ADDR "ipv6address"
 #define SER_IPV6PORT "ipv6port"
 #define SER_APPLIST "apps"
+#define SER_APPPREFS "appprefs"
 #define SER_SRVCERT "srvcert"
 #define SER_CUSTOMNAME "customname"
 #define SER_NVIDIASOFTWARE "nvidiasw"
+
+namespace {
+
+void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& apps)
+{
+    if (apps.isEmpty()) {
+        return;
+    }
+
+    QHash<QString, int> appUuidCounts;
+    QHash<QString, int> retainedUuidCounts;
+    QHash<int, int> appIdCounts;
+    QHash<int, int> retainedIdCounts;
+    for (const NvApp& app : apps) {
+        if (!app.uuid.isEmpty()) {
+            appUuidCounts[app.uuid]++;
+        }
+        appIdCounts[app.id]++;
+    }
+    for (const NvApp& pref : retained) {
+        if (!pref.uuid.isEmpty()) {
+            retainedUuidCounts[pref.uuid]++;
+        }
+        retainedIdCounts[pref.id]++;
+    }
+
+    QVector<char> matchedApp(apps.size(), 0);
+    QVector<char> matchedPref(retained.size(), 0);
+    QVector<char> removePref(retained.size(), 0);
+
+    auto applyAppToPref = [&](int appIndex, int prefIndex) {
+        const NvApp& app = apps[appIndex];
+        NvApp& pref = retained[prefIndex];
+        pref.id = app.id;
+        pref.uuid = app.uuid;
+        pref.hidden = app.hidden;
+        pref.directLaunch = app.directLaunch;
+        matchedApp[appIndex] = 1;
+        matchedPref[prefIndex] = 1;
+        if (!pref.hidden && !pref.directLaunch) {
+            removePref[prefIndex] = 1;
+        }
+    };
+
+    for (int i = 0; i < apps.size(); i++) {
+        const QString& uuid = apps[i].uuid;
+        if (uuid.isEmpty() ||
+                appUuidCounts.value(uuid) != 1 ||
+                retainedUuidCounts.value(uuid) != 1) {
+            continue;
+        }
+        for (int j = 0; j < retained.size(); j++) {
+            if (!matchedPref[j] && retained[j].uuid == uuid) {
+                applyAppToPref(i, j);
+                break;
+            }
+        }
+    }
+
+    for (int i = 0; i < apps.size(); i++) {
+        if (matchedApp[i]) {
+            continue;
+        }
+        const int id = apps[i].id;
+        if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
+            continue;
+        }
+        for (int j = 0; j < retained.size(); j++) {
+            if (!matchedPref[j] && retained[j].id == id) {
+                applyAppToPref(i, j);
+                break;
+            }
+        }
+    }
+
+    for (int i = retained.size() - 1; i >= 0; i--) {
+        if (removePref[i]) {
+            retained.removeAt(i);
+        }
+    }
+
+    for (int i = 0; i < apps.size(); i++) {
+        if (matchedApp[i]) {
+            continue;
+        }
+        const NvApp& app = apps[i];
+        if (!app.hidden && !app.directLaunch) {
+            continue;
+        }
+        const bool uuidUnique = !app.uuid.isEmpty() && appUuidCounts.value(app.uuid) == 1;
+        const bool idUnique = appIdCounts.value(app.id) == 1;
+        if (!uuidUnique && !idUnique) {
+            continue;
+        }
+        NvApp pref;
+        pref.id = app.id;
+        pref.uuid = app.uuid;
+        pref.hidden = app.hidden;
+        pref.directLaunch = app.directLaunch;
+        retained.append(pref);
+    }
+}
+
+void applyRetainedAppPreferences(const QVector<NvApp>& retained, QVector<NvApp>& apps)
+{
+    if (retained.isEmpty() || apps.isEmpty()) {
+        return;
+    }
+
+    QHash<QString, int> retainedUuidCounts;
+    QHash<QString, int> appUuidCounts;
+    QHash<int, int> retainedIdCounts;
+    QHash<int, int> appIdCounts;
+    for (const NvApp& pref : retained) {
+        if (!pref.uuid.isEmpty()) {
+            retainedUuidCounts[pref.uuid]++;
+        }
+        retainedIdCounts[pref.id]++;
+    }
+    for (const NvApp& app : apps) {
+        if (!app.uuid.isEmpty()) {
+            appUuidCounts[app.uuid]++;
+        }
+        appIdCounts[app.id]++;
+    }
+
+    QVector<char> matchedPref(retained.size(), 0);
+    QVector<char> matchedApp(apps.size(), 0);
+
+    for (int i = 0; i < apps.size(); i++) {
+        const QString& uuid = apps[i].uuid;
+        if (uuid.isEmpty() ||
+                appUuidCounts.value(uuid) != 1 ||
+                retainedUuidCounts.value(uuid) != 1) {
+            continue;
+        }
+        for (int j = 0; j < retained.size(); j++) {
+            if (!matchedPref[j] && retained[j].uuid == uuid) {
+                apps[i].hidden = retained[j].hidden;
+                apps[i].directLaunch = retained[j].directLaunch;
+                matchedPref[j] = 1;
+                matchedApp[i] = 1;
+                break;
+            }
+        }
+    }
+
+    for (int i = 0; i < apps.size(); i++) {
+        if (matchedApp[i]) {
+            continue;
+        }
+        const int id = apps[i].id;
+        if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
+            continue;
+        }
+        for (int j = 0; j < retained.size(); j++) {
+            if (!matchedPref[j] && retained[j].id == id) {
+                apps[i].hidden = retained[j].hidden;
+                apps[i].directLaunch = retained[j].directLaunch;
+                matchedPref[j] = 1;
+                matchedApp[i] = 1;
+                break;
+            }
+        }
+    }
+}
+
+} // namespace
 
 NvComputer::NvComputer(QSettings& settings)
 {
@@ -50,6 +219,17 @@ NvComputer::NvComputer(QSettings& settings)
 
         NvApp app(settings);
         this->appList.append(app);
+    }
+    settings.endArray();
+
+    int prefCount = settings.beginReadArray(SER_APPPREFS);
+    this->retainedAppPreferences.reserve(prefCount);
+    for (int i = 0; i < prefCount; i++) {
+        settings.setArrayIndex(i);
+        NvApp pref(settings);
+        if (pref.hidden || pref.directLaunch) {
+            this->retainedAppPreferences.append(pref);
+        }
     }
     settings.endArray();
     sortAppList();
@@ -106,6 +286,20 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
         }
         settings.endArray();
     }
+
+    if (serializeApps) {
+        QVector<NvApp> persistedPreferences = retainedAppPreferences;
+        syncRetainedAppPreferences(persistedPreferences, appList);
+        settings.remove(SER_APPPREFS);
+        if (!persistedPreferences.isEmpty()) {
+            settings.beginWriteArray(SER_APPPREFS);
+            for (int i = 0; i < persistedPreferences.count(); i++) {
+                settings.setArrayIndex(i);
+                persistedPreferences[i].serialize(settings);
+            }
+            settings.endArray();
+        }
+    }
 }
 
 bool NvComputer::isEqualSerialized(const NvComputer &that) const
@@ -123,7 +317,8 @@ bool NvComputer::isEqualSerialized(const NvComputer &that) const
            this->apolloVersion == that.apolloVersion &&
            this->serverCommands == that.serverCommands &&
            this->serverPermissions == that.serverPermissions &&
-           this->appList == that.appList;
+           this->appList == that.appList &&
+           this->retainedAppPreferences == that.retainedAppPreferences;
 }
 
 void NvComputer::sortAppList()
@@ -493,69 +688,15 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability() const
 }
 
 bool NvComputer::updateAppList(QVector<NvApp> newAppList) {
+    // Preserve client-owned attributes separately from the catalog so that
+    // ambiguous duplicate-ID refreshes cannot erase them. Capture current
+    // appList changes first, then apply retained preferences where the target
+    // is uniquely identifiable (unique UUID first, then unique numeric ID).
+    syncRetainedAppPreferences(retainedAppPreferences, appList);
+    applyRetainedAppPreferences(retainedAppPreferences, newAppList);
+
     if (appList == newAppList) {
         return false;
-    }
-
-    // Propagate client-side attributes to the new app list. Duplicate app IDs
-    // are ambiguous, so match by unique non-empty UUID first and only fall back
-    // to numeric IDs that are unique in both lists. Each cached entry may only
-    // propagate its flags to a single new entry.
-    QHash<QString, int> oldUuidCounts;
-    QHash<QString, int> newUuidCounts;
-    QHash<int, int> oldIdCounts;
-    QHash<int, int> newIdCounts;
-    for (const NvApp& app : appList) {
-        if (!app.uuid.isEmpty()) {
-            oldUuidCounts[app.uuid]++;
-        }
-        oldIdCounts[app.id]++;
-    }
-    for (const NvApp& app : newAppList) {
-        if (!app.uuid.isEmpty()) {
-            newUuidCounts[app.uuid]++;
-        }
-        newIdCounts[app.id]++;
-    }
-
-    QVector<char> matchedExisting(appList.size(), 0);
-    QVector<char> matchedNew(newAppList.size(), 0);
-
-    for (int i = 0; i < newAppList.size(); i++) {
-        const QString& uuid = newAppList[i].uuid;
-        if (uuid.isEmpty() ||
-                oldUuidCounts.value(uuid) != 1 ||
-                newUuidCounts.value(uuid) != 1) {
-            continue;
-        }
-        for (int j = 0; j < appList.size(); j++) {
-            if (!matchedExisting[j] && appList[j].uuid == uuid) {
-                newAppList[i].hidden = appList[j].hidden;
-                newAppList[i].directLaunch = appList[j].directLaunch;
-                matchedExisting[j] = 1;
-                matchedNew[i] = 1;
-                break;
-            }
-        }
-    }
-
-    for (int i = 0; i < newAppList.size(); i++) {
-        if (matchedNew[i]) {
-            continue;
-        }
-        const int id = newAppList[i].id;
-        if (oldIdCounts.value(id) != 1 || newIdCounts.value(id) != 1) {
-            continue;
-        }
-        for (int j = 0; j < appList.size(); j++) {
-            if (!matchedExisting[j] && appList[j].id == id) {
-                newAppList[i].hidden = appList[j].hidden;
-                newAppList[i].directLaunch = appList[j].directLaunch;
-                matchedExisting[j] = 1;
-                matchedNew[i] = 1;
-                break;
-            }
-        }
     }
 
     appList = newAppList;
