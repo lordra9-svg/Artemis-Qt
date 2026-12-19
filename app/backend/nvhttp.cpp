@@ -368,14 +368,20 @@ NvHTTP::getDisplayModeList(QString serverInfo)
         else if (token == QXmlStreamReader::EndElement) {
             if (fieldDepth == depth && !fieldName.isEmpty()) {
                 if (currentModeDepth >= 0 && depth == currentModeDepth + 1 && !modes.isEmpty()) {
+                    bool ok = false;
+                    const int value = fieldText.toInt(&ok);
+                    if (!ok) {
+                        qWarning() << "Invalid display mode field value in XML:" << fieldName;
+                        throw std::runtime_error("Invalid display mode XML");
+                    }
                     if (fieldName == QString("Width")) {
-                        modes.last().width = fieldText.toInt();
+                        modes.last().width = value;
                     }
                     else if (fieldName == QString("Height")) {
-                        modes.last().height = fieldText.toInt();
+                        modes.last().height = value;
                     }
                     else if (fieldName == QString("RefreshRate")) {
-                        modes.last().refreshRate = fieldText.toInt();
+                        modes.last().refreshRate = value;
                     }
                 }
                 fieldName.clear();
