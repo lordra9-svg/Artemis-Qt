@@ -17,6 +17,7 @@
 #include <QNetworkProxy>
 #include <QSysInfo>
 #include <QRandomGenerator>
+#include <QSet>
 
 #include <stdexcept>
 
@@ -347,6 +348,7 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                 fieldDepth = -1;
             }
             else if (currentModeDepth >= 0 &&
+                     depth == currentModeDepth + 1 &&
                      (name == QString("Width") ||
                       name == QString("Height") ||
                       name == QString("RefreshRate"))) {
@@ -357,7 +359,7 @@ NvHTTP::getDisplayModeList(QString serverInfo)
         }
         else if (token == QXmlStreamReader::EndElement) {
             if (fieldDepth == depth && !fieldName.isEmpty()) {
-                if (currentModeDepth >= 0 && depth > currentModeDepth && !modes.isEmpty()) {
+                if (currentModeDepth >= 0 && depth == currentModeDepth + 1 && !modes.isEmpty()) {
                     if (fieldName == QString("Width")) {
                         modes.last().width = fieldText.toInt();
                     }
@@ -406,6 +408,7 @@ NvHTTP::getAppList()
 
     QXmlStreamReader xmlReader(appxml);
     QVector<NvApp> apps;
+    QSet<int> seenAppIds;
     int depth = 0;
     int currentAppDepth = -1;
     QString fieldName;
@@ -432,6 +435,7 @@ NvHTTP::getAppList()
                 fieldDepth = -1;
             }
             else if (currentAppDepth >= 0 &&
+                     depth == currentAppDepth + 1 &&
                      (name == QString("AppTitle") ||
                       name == QString("ID") ||
                       name == QString("UUID") ||
@@ -444,7 +448,7 @@ NvHTTP::getAppList()
         }
         else if (token == QXmlStreamReader::EndElement) {
             if (fieldDepth == depth && !fieldName.isEmpty()) {
-                if (currentAppDepth >= 0 && depth > currentAppDepth && !apps.isEmpty()) {
+                if (currentAppDepth >= 0 && depth == currentAppDepth + 1 && !apps.isEmpty()) {
                     if (fieldName == QString("AppTitle")) {
                         apps.last().name = fieldText;
                     }
@@ -466,9 +470,17 @@ NvHTTP::getAppList()
                 fieldDepth = -1;
             }
             if (currentAppDepth == depth) {
-                if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Invalid applist XML";
-                    throw std::runtime_error("Invalid applist XML");
+                if (!apps.isEmpty()) {
+                    NvApp& app = apps.last();
+                    if (!app.isInitialized()) {
+                        qWarning() << "Invalid applist XML";
+                        throw std::runtime_error("Invalid applist XML");
+                    }
+                    if (seenAppIds.contains(app.id)) {
+                        qWarning() << "Duplicate app ID in applist XML:" << app.id;
+                        throw std::runtime_error("Invalid applist XML");
+                    }
+                    seenAppIds.insert(app.id);
                 }
                 currentAppDepth = -1;
             }
