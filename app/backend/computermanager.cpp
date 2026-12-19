@@ -14,7 +14,9 @@
 #include <QCryptographicHash>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSet>
 
+#include <memory>
 #include <random>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -36,6 +38,21 @@ int asn1StringLength(const ASN1_STRING *value)
 #else
     return ASN1_STRING_length(value);
 #endif
+}
+
+bool hasDuplicateNonzeroAppIds(const QVector<NvApp>& appList)
+{
+    QSet<int> seenIds;
+    for (const NvApp& app : appList) {
+        if (app.id == 0) {
+            continue;
+        }
+        if (seenIds.contains(app.id)) {
+            return true;
+        }
+        seenIds.insert(app.id);
+    }
+    return false;
 }
 
 }  // namespace
@@ -99,6 +116,10 @@ private:
         }
 
         QWriteLocker lock(&m_Computer->lock);
+        if (hasDuplicateNonzeroAppIds(appList) && m_Computer->apolloVersion.isEmpty()) {
+            qWarning() << "Rejecting app list with duplicate app IDs for non-Apollo host" << m_Computer->name;
+            return false;
+        }
         changed = m_Computer->updateAppList(appList);
         return true;
     }
@@ -1463,9 +1484,9 @@ private:
         }
 
         // Create initial newComputer using HTTP serverinfo with no pinned cert
-        NvComputer* newComputer;
+        std::unique_ptr<NvComputer> newComputer;
         try {
-            newComputer = new NvComputer(http, serverInfo);
+            newComputer.reset(new NvComputer(http, serverInfo));
         } catch (...) {
             qWarning() << "Failed to parse server info for" << m_Address.toString();
             if (!m_Mdns) {
@@ -1503,12 +1524,19 @@ private:
                 newComputer->displayModes = httpsComputer.displayModes;
             } catch (...) {
                 qWarning() << "Failed to parse HTTPS server info for" << m_Address.toString();
-                delete newComputer;
                 if (!m_Mdns) {
                     emit computerAddCompleted(false, false);
                 }
                 return;
             }
+        }
+
+        if (hasDuplicateNonzeroAppIds(newComputer->appList) && newComputer->apolloVersion.isEmpty()) {
+            qWarning() << "Rejecting duplicate app IDs for non-Apollo host" << newComputer->name;
+            if (!m_Mdns) {
+                emit computerAddCompleted(false, false);
+            }
+            return;
         }
 
         // Update addresses depending on the context
@@ -1569,7 +1597,7 @@ private:
             if (existingComputer != nullptr) {
                 // Fold it into the existing PC
                 bool changed = existingComputer->update(*newComputer);
-                delete newComputer;
+                newComputer.reset();
 
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
@@ -1586,22 +1614,24 @@ private:
                 }
             }
             else {
+                NvComputer* addedComputer = newComputer.release();
+
                 // Store this in our active sets
-                m_ComputerManager->m_KnownHosts[newComputer->uuid] = newComputer;
+                m_ComputerManager->m_KnownHosts[addedComputer->uuid] = addedComputer;
 
                 // Start polling if enabled (write lock required)
-                m_ComputerManager->startPollingComputer(newComputer);
+                m_ComputerManager->startPollingComputer(addedComputer);
 
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
 
                 // If this wasn't added via mDNS but it is a RFC 1918 IPv4 address and not a VPN,
                 // go ahead and do the STUN request now to populate an external address.
-                if (!m_Mdns && addressIsSiteLocalV4 && newComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
+                if (!m_Mdns && addressIsSiteLocalV4 && addedComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
                     quint32 addr;
                     int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
                     if (err == 0) {
-                        newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
+                        addedComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
                     }
                     else {
                         qWarning() << "STUN failed to get WAN address:" << err;
@@ -1614,7 +1644,7 @@ private:
                 }
 
                 // Tell our client about this new PC
-                emit computerStateChanged(newComputer);
+                emit computerStateChanged(addedComputer);
             }
         }
     }
