@@ -18,6 +18,8 @@
 #include <QSysInfo>
 #include <QRandomGenerator>
 
+#include <stdexcept>
+
 #define FAST_FAIL_TIMEOUT_MS 2000
 #define REQUEST_TIMEOUT_MS 5000
 #define LAUNCH_TIMEOUT_MS 120000
@@ -330,9 +332,9 @@ NvHTTP::getDisplayModeList(QString serverInfo)
             ++depth;
             auto name = xmlReader.name();
             if (name == QString("DisplayMode")) {
-                if (!modes.isEmpty() && !isValidMode(modes.last())) {
-                    qWarning() << "Ignoring invalid display mode XML";
-                    modes.removeLast();
+                if (currentModeDepth >= 0) {
+                    qWarning() << "Invalid display mode XML";
+                    throw std::runtime_error("Invalid display mode XML");
                 }
                 modes.append(NvDisplayMode());
                 currentModeDepth = depth;
@@ -368,8 +370,8 @@ NvHTTP::getDisplayModeList(QString serverInfo)
             }
             if (currentModeDepth == depth) {
                 if (!modes.isEmpty() && !isValidMode(modes.last())) {
-                    qWarning() << "Ignoring invalid display mode XML";
-                    modes.removeLast();
+                    qWarning() << "Invalid display mode XML";
+                    throw std::runtime_error("Invalid display mode XML");
                 }
                 currentModeDepth = -1;
             }
@@ -380,9 +382,9 @@ NvHTTP::getDisplayModeList(QString serverInfo)
         }
     }
 
-    if (currentModeDepth >= 0 && !modes.isEmpty() && !isValidMode(modes.last())) {
-        qWarning() << "Ignoring invalid display mode XML";
-        modes.removeLast();
+    if (currentModeDepth >= 0) {
+        qWarning() << "Truncated display mode XML";
+        throw std::runtime_error("Invalid display mode XML");
     }
 
     return modes;
@@ -411,10 +413,9 @@ NvHTTP::getAppList()
             ++depth;
             auto name = xmlReader.name();
             if (name == QString("App")) {
-                // We must have a valid app before advancing to the next one
-                if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Ignoring invalid applist XML entry";
-                    apps.removeLast();
+                if (currentAppDepth >= 0) {
+                    qWarning() << "Invalid applist XML";
+                    throw std::runtime_error("Invalid applist XML");
                 }
                 apps.append(NvApp());
                 currentAppDepth = depth;
@@ -458,8 +459,8 @@ NvHTTP::getAppList()
             }
             if (currentAppDepth == depth) {
                 if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Ignoring invalid applist XML entry";
-                    apps.removeLast();
+                    qWarning() << "Invalid applist XML";
+                    throw std::runtime_error("Invalid applist XML");
                 }
                 currentAppDepth = -1;
             }
@@ -470,9 +471,9 @@ NvHTTP::getAppList()
         }
     }
 
-    if (currentAppDepth >= 0 && !apps.isEmpty() && !apps.last().isInitialized()) {
-        qWarning() << "Ignoring invalid applist XML entry";
-        apps.removeLast();
+    if (currentAppDepth >= 0) {
+        qWarning() << "Truncated applist XML";
+        throw std::runtime_error("Invalid applist XML");
     }
 
     return apps;
