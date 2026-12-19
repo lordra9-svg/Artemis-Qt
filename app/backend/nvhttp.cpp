@@ -329,6 +329,10 @@ NvHTTP::getDisplayModeList(QString serverInfo)
     while (!xmlReader.atEnd()) {
         const auto token = xmlReader.readNext();
         if (token == QXmlStreamReader::StartElement) {
+            if (fieldDepth >= 0) {
+                qWarning() << "Unexpected nested markup in display mode XML";
+                throw std::runtime_error("Invalid display mode XML");
+            }
             ++depth;
             auto name = xmlReader.name();
             if (name == QString("DisplayMode")) {
@@ -382,8 +386,8 @@ NvHTTP::getDisplayModeList(QString serverInfo)
         }
     }
 
-    if (currentModeDepth >= 0) {
-        qWarning() << "Truncated display mode XML";
+    if (currentModeDepth >= 0 || xmlReader.hasError()) {
+        qWarning() << "Malformed or truncated display mode XML";
         throw std::runtime_error("Invalid display mode XML");
     }
 
@@ -410,6 +414,10 @@ NvHTTP::getAppList()
     while (!xmlReader.atEnd()) {
         const auto token = xmlReader.readNext();
         if (token == QXmlStreamReader::StartElement) {
+            if (fieldDepth >= 0) {
+                qWarning() << "Unexpected nested markup in applist XML";
+                throw std::runtime_error("Invalid applist XML");
+            }
             ++depth;
             auto name = xmlReader.name();
             if (name == QString("App")) {
@@ -471,8 +479,8 @@ NvHTTP::getAppList()
         }
     }
 
-    if (currentAppDepth >= 0) {
-        qWarning() << "Truncated applist XML";
+    if (currentAppDepth >= 0 || xmlReader.hasError()) {
+        qWarning() << "Malformed or truncated applist XML";
         throw std::runtime_error("Invalid applist XML");
     }
 
