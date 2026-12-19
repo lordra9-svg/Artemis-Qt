@@ -4,6 +4,7 @@
 
 #include <QUdpSocket>
 #include <QHostInfo>
+#include <QHash>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
 
@@ -496,12 +497,63 @@ bool NvComputer::updateAppList(QVector<NvApp> newAppList) {
         return false;
     }
 
-    // Propagate client-side attributes to the new app list
-    for (const NvApp& existingApp : appList) {
-        for (NvApp& newApp : newAppList) {
-            if (existingApp.id == newApp.id) {
-                newApp.hidden = existingApp.hidden;
-                newApp.directLaunch = existingApp.directLaunch;
+    // Propagate client-side attributes to the new app list. Duplicate app IDs
+    // are ambiguous, so match by unique non-empty UUID first and only fall back
+    // to numeric IDs that are unique in both lists. Each cached entry may only
+    // propagate its flags to a single new entry.
+    QHash<QString, int> oldUuidCounts;
+    QHash<QString, int> newUuidCounts;
+    QHash<int, int> oldIdCounts;
+    QHash<int, int> newIdCounts;
+    for (const NvApp& app : appList) {
+        if (!app.uuid.isEmpty()) {
+            oldUuidCounts[app.uuid]++;
+        }
+        oldIdCounts[app.id]++;
+    }
+    for (const NvApp& app : newAppList) {
+        if (!app.uuid.isEmpty()) {
+            newUuidCounts[app.uuid]++;
+        }
+        newIdCounts[app.id]++;
+    }
+
+    QVector<char> matchedExisting(appList.size(), 0);
+    QVector<char> matchedNew(newAppList.size(), 0);
+
+    for (int i = 0; i < newAppList.size(); i++) {
+        const QString& uuid = newAppList[i].uuid;
+        if (uuid.isEmpty() ||
+                oldUuidCounts.value(uuid) != 1 ||
+                newUuidCounts.value(uuid) != 1) {
+            continue;
+        }
+        for (int j = 0; j < appList.size(); j++) {
+            if (!matchedExisting[j] && appList[j].uuid == uuid) {
+                newAppList[i].hidden = appList[j].hidden;
+                newAppList[i].directLaunch = appList[j].directLaunch;
+                matchedExisting[j] = 1;
+                matchedNew[i] = 1;
+                break;
+            }
+        }
+    }
+
+    for (int i = 0; i < newAppList.size(); i++) {
+        if (matchedNew[i]) {
+            continue;
+        }
+        const int id = newAppList[i].id;
+        if (oldIdCounts.value(id) != 1 || newIdCounts.value(id) != 1) {
+            continue;
+        }
+        for (int j = 0; j < appList.size(); j++) {
+            if (!matchedExisting[j] && appList[j].id == id) {
+                newAppList[i].hidden = appList[j].hidden;
+                newAppList[i].directLaunch = appList[j].directLaunch;
+                matchedExisting[j] = 1;
+                matchedNew[i] = 1;
+                break;
             }
         }
     }
