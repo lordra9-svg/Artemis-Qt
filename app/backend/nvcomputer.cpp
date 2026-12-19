@@ -7,8 +7,10 @@
 #include <QHash>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
+#include <QXmlStreamReader>
 
 #include <exception>
+#include <stdexcept>
 
 #define SER_NAME "hostname"
 #define SER_UUID "uuid"
@@ -92,6 +94,12 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
                 break;
             }
         }
+    }
+
+    // UUID matches may have changed retained IDs; recompute before numeric fallback.
+    retainedIdCounts.clear();
+    for (const NvApp& pref : retained) {
+        retainedIdCounts[pref.id]++;
     }
 
     for (int i = 0; i < apps.size(); i++) {
@@ -207,6 +215,68 @@ void applyRetainedAppPreferences(const QVector<NvApp>& retained, QVector<NvApp>&
                 break;
             }
         }
+    }
+}
+
+void validateServerInfoDocument(const QString& serverInfo)
+{
+    QXmlStreamReader xmlReader(serverInfo);
+    bool hasRoot = false;
+    bool hasHostname = false;
+    bool hasUniqueId = false;
+    QString pairStatus;
+
+    int depth = 0;
+    int fieldDepth = -1;
+    QString fieldName;
+    QString fieldText;
+    while (!xmlReader.atEnd()) {
+        const auto token = xmlReader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            ++depth;
+            auto name = xmlReader.name();
+            if (depth == 1 && name == QString("root")) {
+                hasRoot = true;
+            }
+            else if (depth == 2 &&
+                     (name == QString("hostname") ||
+                      name == QString("uniqueid") ||
+                      name == QString("PairStatus"))) {
+                fieldName = name.toString();
+                fieldText.clear();
+                fieldDepth = depth;
+            }
+        }
+        else if (token == QXmlStreamReader::EndElement) {
+            if (fieldDepth == depth && !fieldName.isEmpty()) {
+                const QString value = fieldText.trimmed();
+                if (fieldName == QString("hostname")) {
+                    hasHostname = true;
+                }
+                else if (fieldName == QString("uniqueid")) {
+                    hasUniqueId = !value.isEmpty();
+                }
+                else if (fieldName == QString("PairStatus")) {
+                    pairStatus = value;
+                }
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
+            }
+            --depth;
+        }
+        else if (xmlReader.isCharacters() && fieldDepth >= 0 && depth == fieldDepth) {
+            fieldText += xmlReader.text();
+        }
+    }
+
+    if (xmlReader.hasError() ||
+            !hasRoot ||
+            !hasHostname ||
+            !hasUniqueId ||
+            (pairStatus != QString("0") && pairStatus != QString("1"))) {
+        qWarning() << "Invalid or incomplete server info XML";
+        throw std::runtime_error("Invalid server info XML");
     }
 }
 
@@ -347,6 +417,8 @@ void NvComputer::sortAppList()
 
 NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
 {
+    validateServerInfoDocument(serverInfo);
+
     this->serverCert = http.serverCert();
 
     this->hasCustomName = false;
@@ -388,7 +460,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
             return (uint64_t)mode1.width * mode1.height * mode1.refreshRate <
                     (uint64_t)mode2.width * mode2.height * mode2.refreshRate;
         });
-    } catch (const std::exception& e) {
+    } catch (const std::runtime_error& e) {
         qWarning() << "Failed to parse display modes:" << e.what();
         this->displayModes.clear();
     }
@@ -709,34 +781,52 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
                                                      bool directLaunch,
                                                      bool liveAppPresent)
 {
-    // Caller must hold this->lock. UUID is the app identity when known;
-    // otherwise fall back to the host's numeric app ID contract.
-    auto matchesSelectedIdentity = [&](const NvApp& pref) {
+    // Caller must hold this->lock. Prefer a unique non-empty UUID match;
+    // otherwise fall back only to a unique numeric ID match without
+    // conflicting known UUIDs.
+    auto resolveTargets = [&]() {
+        QVector<int> uuidMatches;
         if (!appUuid.isEmpty()) {
-            return !pref.uuid.isEmpty() && pref.uuid == appUuid;
+            for (int i = 0; i < retainedAppPreferences.size(); i++) {
+                const NvApp& pref = retainedAppPreferences[i];
+                if (!pref.uuid.isEmpty() && pref.uuid == appUuid) {
+                    uuidMatches.append(i);
+                }
+            }
+            if (uuidMatches.size() == 1) {
+                return uuidMatches;
+            }
         }
-        return pref.id == appId;
-    };
 
-    if (!directLaunch) {
-        for (int i = retainedAppPreferences.size() - 1; i >= 0; i--) {
-            NvApp& pref = retainedAppPreferences[i];
-            if (!matchesSelectedIdentity(pref)) {
+        QVector<int> idMatches;
+        for (int i = 0; i < retainedAppPreferences.size(); i++) {
+            const NvApp& pref = retainedAppPreferences[i];
+            if (pref.id != appId) {
                 continue;
             }
-            pref.directLaunch = false;
-            if (!pref.hidden && !pref.directLaunch) {
-                retainedAppPreferences.removeAt(i);
+            if (!appUuid.isEmpty() && !pref.uuid.isEmpty() && pref.uuid != appUuid) {
+                continue;
             }
+            idMatches.append(i);
+        }
+        if (idMatches.size() == 1) {
+            return idMatches;
+        }
+        return QVector<int>();
+    };
+
+    const QVector<int> targets = resolveTargets();
+
+    if (!directLaunch) {
+        if (targets.isEmpty()) {
+            return true;
+        }
+        NvApp& pref = retainedAppPreferences[targets.first()];
+        pref.directLaunch = false;
+        if (!pref.hidden && !pref.directLaunch) {
+            retainedAppPreferences.removeAt(targets.first());
         }
         return true;
-    }
-
-    QVector<int> targets;
-    for (int i = 0; i < retainedAppPreferences.size(); i++) {
-        if (matchesSelectedIdentity(retainedAppPreferences[i])) {
-            targets.append(i);
-        }
     }
 
     if (!liveAppPresent && targets.size() != 1) {
@@ -745,7 +835,7 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
         return false;
     }
 
-    const int targetIndex = targets.size() == 1 ? targets[0] : -1;
+    const int targetIndex = targets.size() == 1 ? targets.first() : -1;
     for (int i = retainedAppPreferences.size() - 1; i >= 0; i--) {
         NvApp& pref = retainedAppPreferences[i];
         pref.directLaunch = i == targetIndex;

@@ -228,43 +228,70 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
     const NvApp selectedApp = m_VisibleApps.at(appIndex);
-    const int appId = selectedApp.id;
-    const QString appUuid = selectedApp.uuid;
+    const int selectedId = selectedApp.id;
+    const QString selectedUuid = selectedApp.uuid;
 
     {
         QWriteLocker lock(&m_Computer->lock);
 
-        auto matchesLiveApp = [&](const NvApp& app) {
-            if (app.id != appId) {
-                return false;
+        int liveIndex = -1;
+        if (!selectedUuid.isEmpty()) {
+            int matches = 0;
+            int matchIndex = -1;
+            for (int i = 0; i < m_Computer->appList.size(); i++) {
+                const NvApp& app = m_Computer->appList.at(i);
+                if (!app.uuid.isEmpty() && app.uuid == selectedUuid) {
+                    matches++;
+                    matchIndex = i;
+                }
             }
-            if (!appUuid.isEmpty() && !app.uuid.isEmpty() && app.uuid != appUuid) {
-                return false;
-            }
-            return true;
-        };
-
-        bool appExists = false;
-        for (const NvApp& app : m_Computer->appList) {
-            if (matchesLiveApp(app)) {
-                appExists = true;
-                break;
+            if (matches == 1) {
+                liveIndex = matchIndex;
             }
         }
 
-        if (!m_Computer->setRetainedDirectLaunchPreference(appId, appUuid, directLaunch, appExists)) {
+        if (liveIndex < 0) {
+            int matches = 0;
+            int matchIndex = -1;
+            for (int i = 0; i < m_Computer->appList.size(); i++) {
+                const NvApp& app = m_Computer->appList.at(i);
+                if (app.id != selectedId) {
+                    continue;
+                }
+                if (!selectedUuid.isEmpty() && !app.uuid.isEmpty() && app.uuid != selectedUuid) {
+                    continue;
+                }
+                matches++;
+                matchIndex = i;
+            }
+            if (matches == 1) {
+                liveIndex = matchIndex;
+            }
+        }
+
+        const bool liveAppPresent = liveIndex >= 0;
+        int effectiveId = selectedId;
+        QString effectiveUuid = selectedUuid;
+        if (liveAppPresent) {
+            const NvApp& liveApp = m_Computer->appList.at(liveIndex);
+            effectiveId = liveApp.id;
+            if (!liveApp.uuid.isEmpty()) {
+                effectiveUuid = liveApp.uuid;
+            }
+        }
+
+        if (!m_Computer->setRetainedDirectLaunchPreference(effectiveId, effectiveUuid, directLaunch, liveAppPresent)) {
             return;
         }
 
-        for (NvApp& app : m_Computer->appList) {
+        if (liveAppPresent) {
             if (directLaunch) {
-                // Clear direct launch from all other live apps and select
-                // only the chosen live app identity.
-                app.directLaunch = matchesLiveApp(app);
+                for (int i = 0; i < m_Computer->appList.size(); i++) {
+                    m_Computer->appList[i].directLaunch = i == liveIndex;
+                }
             }
-            else if (app.id == appId) {
-                // Clear direct launch on all live rows sharing this app ID.
-                app.directLaunch = false;
+            else {
+                m_Computer->appList[liveIndex].directLaunch = false;
             }
         }
     }
