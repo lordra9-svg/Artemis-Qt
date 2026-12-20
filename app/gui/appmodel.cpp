@@ -824,10 +824,10 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     bool appListComplete = false;
     int runningAppId = 0;
     QVector<NvApp> appList = computer->snapshotAppList(&appListComplete, &runningAppId);
-    bool appListVerificationCompleted = false;
+    bool verificationCompleted = false;
     if (appList != m_AllApps ||
             appListComplete != m_AllAppsComplete) {
-        appListVerificationCompleted = updateAppList(appList, appListComplete);
+        verificationCompleted = updateAppList(appList, appListComplete);
     }
 
     // Process changes to the active app before notifying the view that the
@@ -859,7 +859,7 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
         m_CurrentGameId = runningAppId;
     }
 
-    if (appListVerificationCompleted) {
+    if (verificationCompleted) {
         emit appListVerificationCompleted();
     }
 }
