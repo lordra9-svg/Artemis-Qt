@@ -57,7 +57,7 @@ signals:
     void computerLost();
 
 private:
-    void updateAppList(QVector<NvApp> newList);
+    void updateAppList(QVector<NvApp> newList, bool appListComplete);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 
@@ -70,4 +70,5 @@ private:
     QSet<int> m_KeptVisibleHiddenAppIds;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
+    bool m_AllAppsComplete = false;
 };

@@ -109,14 +109,21 @@ private:
 
         try {
             appList = http.getAppList(&appListComplete);
-            if (appList.isEmpty()) {
-                return false;
-            }
         } catch (...) {
             return false;
         }
 
         QWriteLocker lock(&m_Computer->lock);
+        if (appList.isEmpty()) {
+            if (!appListComplete) {
+                // Only incomplete records were returned. Keep cached rows but
+                // mark the catalog non-authoritative so preference edits are
+                // rejected until a complete refresh succeeds.
+                changed = m_Computer->updateAppList(m_Computer->appList, false);
+                return true;
+            }
+            return false;
+        }
         if (hasDuplicateNonzeroAppIds(appList) && m_Computer->apolloVersion.isEmpty()) {
             qWarning() << "Rejecting app list with duplicate app IDs for non-Apollo host" << m_Computer->name;
             return false;

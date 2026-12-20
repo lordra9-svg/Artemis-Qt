@@ -74,6 +74,9 @@ public:
     isEqualSerialized(const NvComputer& that) const;
 
     bool
+    isAppListComplete() const;
+
+    bool
     setRetainedDirectLaunchPreference(int appId, const QString& appUuid, bool directLaunch, bool liveAppPresent);
 
     bool

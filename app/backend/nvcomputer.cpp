@@ -563,6 +563,11 @@ bool NvComputer::isEqualSerialized(const NvComputer &that) const
            this->retainedAppPreferences == that.retainedAppPreferences;
 }
 
+bool NvComputer::isAppListComplete() const
+{
+    return appListComplete;
+}
+
 void NvComputer::sortAppList()
 {
     std::stable_sort(appList.begin(), appList.end(), [](const NvApp& app1, const NvApp& app2) {
@@ -990,9 +995,10 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
             }
         }
 
-        if (!appListComplete) {
-            // A filtered catalog cannot authoritatively resolve numeric IDs
-            // because a dropped record may share the ID with a valid sibling.
+        if (appId == 0 || !appListComplete) {
+            // Numeric ID 0 is the detached-binding sentinel, and a filtered
+            // catalog cannot authoritatively resolve numeric IDs because a
+            // dropped record may share the ID with a valid sibling.
             return QVector<int>();
         }
 
@@ -1032,6 +1038,18 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
             pref.hidden = false;
             if (!pref.hidden && !pref.directLaunch) {
                 updatedPreferences.removeAt(targetIndex);
+            }
+        }
+        else {
+            // The matching retained target could not be identified uniquely.
+            // Refuse to claim the hide was cleared while a retained entry
+            // still carries the flag, or an app returning with a UUID would
+            // re-arm the stale preference with no rejection shown. If no
+            // retained hide remains, the disable is a confirmed no-op.
+            for (const NvApp& pref : updatedPreferences) {
+                if (pref.hidden) {
+                    return false;
+                }
             }
         }
     }
@@ -1178,9 +1196,10 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
             }
         }
 
-        if (!appListComplete) {
-            // A filtered catalog cannot authoritatively resolve numeric IDs
-            // because a dropped record may share the ID with a valid sibling.
+        if (appId == 0 || !appListComplete) {
+            // Numeric ID 0 is the detached-binding sentinel, and a filtered
+            // catalog cannot authoritatively resolve numeric IDs because a
+            // dropped record may share the ID with a valid sibling.
             return QVector<int>();
         }
 
@@ -1212,7 +1231,17 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
     const QVector<int> targets = resolveTargets();
 
     if (!directLaunch) {
-        if (targets.isEmpty()) {
+        if (targets.size() != 1) {
+            // The matching retained target could not be identified uniquely.
+            // Refuse to claim Direct Launch was cleared while a retained entry
+            // still arms it, or an app returning with a UUID would re-arm the
+            // stale preference with no rejection shown. If none remain armed,
+            // the disable is a confirmed no-op.
+            for (const NvApp& pref : retainedAppPreferences) {
+                if (pref.directLaunch) {
+                    return false;
+                }
+            }
             return true;
         }
         NvApp& pref = retainedAppPreferences[targets.first()];

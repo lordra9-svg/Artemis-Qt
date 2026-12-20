@@ -89,7 +89,7 @@ void AppModel::initialize(ComputerManager* computerManager, int computerIndex, b
     m_CurrentGameId = m_Computer->currentGameId;
     m_ShowHiddenGames = showHiddenGames;
 
-    updateAppList(m_Computer->appList);
+    updateAppList(m_Computer->appList, m_Computer->isAppListComplete());
 }
 
 int AppModel::getRunningAppId()
@@ -211,19 +211,25 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
     return visibleApps;
 }
 
-void AppModel::updateAppList(QVector<NvApp> newList)
+void AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
 {
     m_AllApps = newList;
+    m_AllAppsComplete = appListComplete;
 
-    // Drop keep-visible exceptions for apps that are no longer hidden or are
-    // absent from the latest catalog.
-    QSet<int> keptHiddenIds;
-    for (const NvApp& app : newList) {
-        if (app.hidden && m_KeptVisibleHiddenAppIds.contains(app.id)) {
-            keptHiddenIds.insert(app.id);
+    // Drop keep-visible exceptions only for authoritative complete catalogs.
+    // Filtered catalogs may omit records or clear hidden flags, so pruning
+    // here would discard an explicit user hide exception before a complete
+    // refresh restores the row. Explicit unhide clears the exception in
+    // setAppHidden().
+    if (appListComplete) {
+        QSet<int> keptHiddenIds;
+        for (const NvApp& app : newList) {
+            if (app.hidden && m_KeptVisibleHiddenAppIds.contains(app.id)) {
+                keptHiddenIds.insert(app.id);
+            }
         }
+        m_KeptVisibleHiddenAppIds = keptHiddenIds;
     }
-    m_KeptVisibleHiddenAppIds = keptHiddenIds;
 
     QVector<NvApp> newVisibleList = getVisibleApps(newList);
 
@@ -413,8 +419,10 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // First, process additions/removals from the app list. This
     // is required because the new game may now be running, so
     // we can't check that first.
-    if (computer->appList != m_AllApps) {
-        updateAppList(computer->appList);
+    const bool appListComplete = computer->isAppListComplete();
+    if (computer->appList != m_AllApps ||
+            appListComplete != m_AllAppsComplete) {
+        updateAppList(computer->appList, appListComplete);
     }
 
     // Finally, process changes to the active app

@@ -316,6 +316,7 @@ CenteredGridView {
                     text: qsTr("Direct Launch")
                     onTriggered: {
                         if (!appModel.setAppDirectLaunch(model.index, !model.directLaunch)) {
+                            checked = Qt.binding(function() { return model.directLaunch })
                             preferenceRejectedDialog.text = qsTr("Unable to change Direct Launch for %1 because the app list could not be verified. Please try again later.").arg(model.name)
                             preferenceRejectedDialog.open()
                         }
@@ -334,6 +335,7 @@ CenteredGridView {
                     text: qsTr("Hide Game")
                     onTriggered: {
                         if (!appModel.setAppHidden(model.index, !model.hidden)) {
+                            checked = Qt.binding(function() { return model.hidden })
                             preferenceRejectedDialog.text = qsTr("Unable to change Hide Game for %1 because the app list could not be verified. Please try again later.").arg(model.name)
                             preferenceRejectedDialog.open()
                         }
