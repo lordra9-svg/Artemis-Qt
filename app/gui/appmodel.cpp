@@ -227,6 +227,21 @@ bool AppModel::isRunningAppIdentity(int appId, QString appUuid, QString appName)
             (appUuid.isEmpty() ? liveApp.uuid.isEmpty() : liveApp.uuid == appUuid);
 }
 
+bool AppModel::canQuitRunningApp(int appId, QString appUuid, QString appName) const
+{
+    // Standalone quit only needs to confirm that the host still reports the
+    // same running app ID. The catalog row may have disappeared while the
+    // session is still running, so do not require resolving it here.
+    Q_UNUSED(appUuid);
+    Q_UNUSED(appName);
+    if (appId == 0) {
+        return false;
+    }
+
+    QReadLocker lock(&m_Computer->lock);
+    return m_Computer->currentGameId == appId;
+}
+
 bool AppModel::isAppListComplete() const
 {
     return m_AllAppsComplete;

@@ -408,7 +408,10 @@ CenteredGridView {
         standardButtons: Dialog.Yes | Dialog.No
 
         function quitApp() {
-            if (!appModel.isRunningAppIdentity(runningAppId, runningAppUuid, appName)) {
+            var runningAppValid = segueToStream ?
+                        appModel.isRunningAppIdentity(runningAppId, runningAppUuid, appName) :
+                        appModel.canQuitRunningApp(runningAppId, runningAppUuid, appName)
+            if (!runningAppValid) {
                 preferenceRejectedDialog.text = qsTr("Unable to quit %1 because the running application changed. Please try again.").arg(appName)
                 preferenceRejectedDialog.open()
                 return

@@ -167,6 +167,12 @@ public:
                     emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
                     return;
                 }
+                if (index >= 0 && !ComputerManager::isAppUniquelyAddressable(appList, index)) {
+                    setState(StateFailure);
+                    m_TimeoutTimer->stop();
+                    emit q->failed(QObject::tr("Unable to launch %1 because multiple applications share its ID").arg(m_AppName));
+                    return;
+                }
                 if (-1 != index) {
                     app = appList[index];
                     m_TimeoutTimer->stop();

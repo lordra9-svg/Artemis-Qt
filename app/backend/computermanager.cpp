@@ -577,6 +577,38 @@ bool ComputerManager::isAppListAdmissible(const QVector<NvApp>& appList, const Q
     return !apolloVersion.isEmpty() || !hasDuplicateNonzeroAppIds(appList);
 }
 
+bool ComputerManager::isAppUniquelyAddressable(const QVector<NvApp>& appList, int index)
+{
+    if (index < 0 || index >= appList.size()) {
+        return false;
+    }
+
+    const NvApp& selected = appList.at(index);
+    if (selected.id == 0) {
+        return false;
+    }
+
+    int idMatches = 0;
+    int uuidMatches = 0;
+    for (const NvApp& app : appList) {
+        if (app.id != selected.id) {
+            continue;
+        }
+        idMatches++;
+        if (!selected.uuid.isEmpty() && app.uuid == selected.uuid) {
+            uuidMatches++;
+        }
+    }
+
+    if (idMatches <= 1) {
+        return true;
+    }
+    if (selected.uuid.isEmpty()) {
+        return false;
+    }
+    return uuidMatches == 1;
+}
+
 class DeferredHostDeletionTask : public QRunnable
 {
 public:
@@ -1346,10 +1378,15 @@ public:
     {
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::quitAppCompleted);
+        connect(this, &PendingQuitTask::quitAppSucceeded,
+                computerManager, [computerManager, computer]() {
+            computerManager->clientSideAttributeUpdated(computer);
+        });
     }
 
 signals:
     void quitAppFailed(QString error);
+    void quitAppSucceeded();
 
 private:
     void run()
@@ -1360,6 +1397,15 @@ private:
             if (m_Computer->currentGameId != 0) {
                 http.quitApp();
             }
+
+            // quitApp() verified that the host is no longer running the old
+            // app. Publish that to the cached state so completion does not
+            // depend on a later poller cycle.
+            {
+                QWriteLocker lock(&m_Computer->lock);
+                m_Computer->currentGameId = 0;
+            }
+            emit quitAppSucceeded();
         } catch (const GfeHttpResponseException& e) {
             {
                 QWriteLocker lock(&m_Computer->lock);

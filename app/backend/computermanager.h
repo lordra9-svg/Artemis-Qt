@@ -245,6 +245,10 @@ public:
     // on a host with the given Apollo version. Empty catalogs are rejected.
     static bool isAppListAdmissible(const QVector<NvApp>& appList, const QString& apolloVersion);
 
+    // Returns whether the selected row is uniquely addressable by the ID (and
+    // optional UUID) that Session sends when launching.
+    static bool isAppUniquelyAddressable(const QVector<NvApp>& appList, int index);
+
     // computer is deleted inside this call
     void deleteHost(NvComputer* computer);
 
