@@ -1,6 +1,7 @@
 #include "startstream.h"
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
+#include "backend/nvhttp.h"
 #include "streaming/session.h"
 
 #include <QCoreApplication>
@@ -96,16 +97,50 @@ public:
         // Occurs when a computer is updated
         case Event::ComputerUpdated:
             if (m_State == StateSeekApp) {
-                int index = getAppIndex();
+                bool appListComplete = false;
+                QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete);
+                bool explicitlyFetched = false;
+                if (!appListComplete) {
+                    // Cached rows are display-only once ComputerManager has
+                    // revoked catalog authority. ComputerSeeker stops async
+                    // polling after discovery, so explicitly fetch an
+                    // authoritative catalog instead of matching stale rows.
+                    try {
+                        NvHTTP http{m_Computer};
+                        bool fetchedComplete = false;
+                        appList = http.getAppList(&fetchedComplete);
+                        if (!fetchedComplete || appList.isEmpty()) {
+                            m_State = StateFailure;
+                            m_TimeoutTimer->stop();
+                            emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC"));
+                            return;
+                        }
+                        explicitlyFetched = true;
+                    } catch (const std::exception& e) {
+                        m_State = StateFailure;
+                        m_TimeoutTimer->stop();
+                        emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC: %1")
+                                       .arg(QString::fromUtf8(e.what())));
+                        return;
+                    }
+                }
+
+                int index = getAppIndex(appList);
+                if (index < 0 && explicitlyFetched) {
+                    m_State = StateFailure;
+                    m_TimeoutTimer->stop();
+                    emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
+                    return;
+                }
                 if (-1 != index) {
-                    app = m_Computer->appList[index];
+                    app = appList[index];
                     m_TimeoutTimer->stop();
                     if (isNotStreaming() || isStreamingApp(app)) {
                         m_State = StateStartSession;
                         session = new Session(m_Computer, app, m_Preferences);
                         emit q->sessionCreated(app.name, session);
                     } else {
-                        emit q->appQuitRequired(getCurrentAppName());
+                        emit q->appQuitRequired(getCurrentAppName(appList));
                     }
                 }
             }
@@ -140,10 +175,10 @@ public:
         }
     }
 
-    int getAppIndex() const
+    int getAppIndex(const QVector<NvApp>& appList) const
     {
-        for (int i = 0; i < m_Computer->appList.length(); i++) {
-            if (m_Computer->appList[i].name.toLower() == m_AppName.toLower()) {
+        for (int i = 0; i < appList.length(); i++) {
+            if (appList[i].name.toLower() == m_AppName.toLower()) {
                 return i;
             }
         }
@@ -160,9 +195,9 @@ public:
         return m_Computer->currentGameId == app.id;
     }
 
-    QString getCurrentAppName() const
+    QString getCurrentAppName(const QVector<NvApp>& appList) const
     {
-        for (const NvApp& app : m_Computer->appList) {
+        for (const NvApp& app : appList) {
             if (m_Computer->currentGameId == app.id) {
                 return app.name;
             }

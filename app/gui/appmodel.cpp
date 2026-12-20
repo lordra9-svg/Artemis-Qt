@@ -112,19 +112,105 @@ QString AppModel::getRunningAppName()
     return nullptr;
 }
 
-Session* AppModel::createSessionForApp(int appIndex)
+QString AppModel::getRunningAppUuid()
 {
-    if (!m_AllAppsComplete) {
+    if (m_CurrentGameId != 0) {
+        for (int i = 0; i < m_AllApps.count(); i++) {
+            if (m_AllApps[i].id == m_CurrentGameId) {
+                return m_AllApps[i].uuid;
+            }
+        }
+    }
+
+    return QString();
+}
+
+Session* AppModel::createVerifiedSession(const NvApp& selectedApp)
+{
+    // Authorize the launch against one locked backend snapshot rather than
+    // the model's cached completeness flag, which may not have processed the
+    // latest poller state yet.
+    bool appListComplete = false;
+    const QVector<NvApp> liveApps = m_Computer->snapshotAppList(&appListComplete);
+    if (!appListComplete) {
         qWarning() << "Refusing to create a session from an unverified app catalog";
         return nullptr;
     }
+
+    const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, liveApps);
+    if (resolution.index < 0) {
+        qWarning() << "Refusing to create a session for missing or conflicting app:" << selectedApp.id;
+        return nullptr;
+    }
+
+    const NvApp& liveApp = liveApps.at(resolution.index);
+    if (liveApp != selectedApp) {
+        qWarning() << "Refusing to create a session for changed app:" << selectedApp.id;
+        return nullptr;
+    }
+
+    // Build the session from the validated snapshot row, not the model copy.
+    NvApp app = liveApp;
+    return new Session(m_Computer, app);
+}
+
+Session* AppModel::createSessionForApp(int appIndex)
+{
     if (appIndex < 0 || appIndex >= m_VisibleApps.count()) {
         qWarning() << "Invalid app index for session creation:" << appIndex;
         return nullptr;
     }
-    NvApp app = m_VisibleApps.at(appIndex);
 
-    return new Session(m_Computer, app);
+    return createVerifiedSession(m_VisibleApps.at(appIndex));
+}
+
+Session* AppModel::createSessionForAppIdentity(int appId, QString appUuid, QString appName)
+{
+    NvApp selectedApp;
+    selectedApp.id = appId;
+    selectedApp.uuid = appUuid;
+    selectedApp.name = appName;
+
+    const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_VisibleApps);
+    if (resolution.index < 0) {
+        qWarning() << "Refusing to launch changed or ambiguous app:" << appId << appName;
+        return nullptr;
+    }
+
+    const NvApp& row = m_VisibleApps.at(resolution.index);
+    if (row.id != appId || row.name != appName ||
+            (appUuid.isEmpty() ? !row.uuid.isEmpty() : row.uuid != appUuid)) {
+        qWarning() << "Refusing to launch changed app identity:" << appId << appName;
+        return nullptr;
+    }
+
+    return createVerifiedSession(row);
+}
+
+bool AppModel::isRunningAppIdentity(int appId, QString appUuid, QString appName) const
+{
+    if (appId == 0) {
+        return false;
+    }
+
+    QReadLocker lock(&m_Computer->lock);
+    if (m_Computer->currentGameId != appId) {
+        return false;
+    }
+
+    NvApp selectedApp;
+    selectedApp.id = appId;
+    selectedApp.uuid = appUuid;
+    selectedApp.name = appName;
+
+    const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_Computer->appList);
+    if (resolution.index < 0) {
+        return false;
+    }
+
+    const NvApp& liveApp = m_Computer->appList.at(resolution.index);
+    return liveApp.id == appId && liveApp.name == appName &&
+            (appUuid.isEmpty() ? liveApp.uuid.isEmpty() : liveApp.uuid == appUuid);
 }
 
 bool AppModel::isAppListComplete() const
@@ -138,6 +224,12 @@ int AppModel::getDirectLaunchAppIndex()
     // incomplete catalog is displayed. Only an authoritative complete catalog
     // may select an automatic launch target.
     if (!m_AllAppsComplete) {
+        return -1;
+    }
+
+    bool appListComplete = false;
+    m_Computer->snapshotAppList(&appListComplete);
+    if (!appListComplete) {
         return -1;
     }
 
@@ -185,6 +277,8 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
         return app.directLaunch;
     case AppCollectorGameRole:
         return app.isAppCollectorGame;
+    case AppUuidRole:
+        return app.uuid;
     default:
         return QVariant();
     }
@@ -201,6 +295,7 @@ QHash<int, QByteArray> AppModel::roleNames() const
     names[AppIdRole] = "appid";
     names[DirectLaunchRole] = "directLaunch";
     names[AppCollectorGameRole] = "appCollectorGame";
+    names[AppUuidRole] = "appUuid";
 
     return names;
 }
@@ -310,6 +405,7 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
 
 void AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
 {
+    const bool wasAppListComplete = m_AllAppsComplete;
     m_AllApps = newList;
     m_AllAppsComplete = appListComplete;
 
@@ -515,6 +611,10 @@ void AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     }
 
     Q_ASSERT(newVisibleList == m_VisibleApps);
+
+    if (!wasAppListComplete && appListComplete) {
+        emit appListVerificationCompleted();
+    }
 }
 
 bool AppModel::setAppHidden(int appIndex, bool hidden)

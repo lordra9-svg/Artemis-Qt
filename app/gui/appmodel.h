@@ -21,6 +21,7 @@ class AppModel : public QAbstractListModel
         AppIdRole,
         DirectLaunchRole,
         AppCollectorGameRole,
+        AppUuidRole,
     };
 
 public:
@@ -31,6 +32,8 @@ public:
 
     Q_INVOKABLE Session* createSessionForApp(int appIndex);
 
+    Q_INVOKABLE Session* createSessionForAppIdentity(int appId, QString appUuid, QString appName);
+
     Q_INVOKABLE int getDirectLaunchAppIndex();
 
     Q_INVOKABLE bool isAppListComplete() const;
@@ -38,6 +41,10 @@ public:
     Q_INVOKABLE int getRunningAppId();
 
     Q_INVOKABLE QString getRunningAppName();
+
+    Q_INVOKABLE QString getRunningAppUuid();
+
+    Q_INVOKABLE bool isRunningAppIdentity(int appId, QString appUuid, QString appName) const;
 
     Q_INVOKABLE void quitRunningApp();
 
@@ -58,6 +65,7 @@ private slots:
 
 signals:
     void computerLost();
+    void appListVerificationCompleted();
 
 private:
     struct KeptVisibleHiddenApp
@@ -67,6 +75,8 @@ private:
     };
 
     void updateAppList(QVector<NvApp> newList, bool appListComplete);
+
+    Session* createVerifiedSession(const NvApp& selectedApp);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 
