@@ -424,6 +424,14 @@ NvComputer::NvComputer(QSettings& settings)
     this->serverCert = QSslCertificate(settings.value(SER_SRVCERT).toByteArray());
     this->isNvidiaServerSoftware = settings.value(SER_NVIDIASOFTWARE).toBool();
 
+    // Legacy settings wrote Hide/Direct Launch only on cached app rows and
+    // carry neither retained-preference metadata nor catalog completeness.
+    // New-format saves always set applistcomplete alongside a non-empty app
+    // list (and serialize appprefs when preferences exist), so the absence of
+    // both keys identifies legacy data.
+    const bool hasLegacyAppSettings = !settings.contains(SER_APPLISTCOMPLETE) &&
+            !settings.contains(SER_APPPREFS "/size");
+
     int appCount = settings.beginReadArray(SER_APPLIST);
     this->appList.reserve(appCount);
     for (int i = 0; i < appCount; i++) {
@@ -437,6 +445,7 @@ NvComputer::NvComputer(QSettings& settings)
         this->appList.append(app);
     }
     settings.endArray();
+    // Keep older catalogs non-authoritative until a complete live refresh.
     this->appListComplete = settings.value(SER_APPLISTCOMPLETE, false).toBool();
 
     int prefCount = settings.beginReadArray(SER_APPPREFS);
@@ -449,6 +458,17 @@ NvComputer::NvComputer(QSettings& settings)
         }
     }
     settings.endArray();
+
+    if (hasLegacyAppSettings && this->retainedAppPreferences.isEmpty()) {
+        // Seed retained preferences from legacy cached flags before the first
+        // complete refresh replaces the cached catalog. Passing true runs only
+        // the creation path against an initially empty retained store; the
+        // cached catalog itself stays non-authoritative because appListComplete
+        // remains false. Unique UUID / unambiguous numeric-ID rules prevent
+        // guessing on duplicate or ambiguous legacy rows, and existing
+        // appprefs entries are never merged or overwritten here.
+        syncRetainedAppPreferences(this->retainedAppPreferences, this->appList, true);
+    }
     sortAppList();
 
     this->currentGameId = 0;
