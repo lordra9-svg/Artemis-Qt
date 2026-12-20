@@ -280,19 +280,43 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
     const NvApp selectedApp = m_VisibleApps.at(appIndex);
+    const int selectedId = selectedApp.id;
+    const QString selectedUuid = selectedApp.uuid;
 
     {
         QWriteLocker lock(&m_Computer->lock);
 
         const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_Computer->appList);
-        if (resolution.index < 0) {
-            qWarning() << "Refusing to update hidden state for unverified app selection:" << selectedApp.id;
+        if (resolution.index < 0 && resolution.conflict) {
+            // A stale row may update a retained entry by unique identity when
+            // no live row is present, but never an ambiguous or conflicting
+            // selection.
+            qWarning() << "Refusing to update hidden state for unverified app selection:" << selectedId;
             return;
         }
 
-        NvApp& app = m_Computer->appList[resolution.index];
-        app.hidden = hidden;
-        app.hiddenEdited = true;
+        const bool liveAppPresent = resolution.index >= 0;
+        int effectiveId = selectedId;
+        QString effectiveUuid = selectedUuid;
+        if (liveAppPresent) {
+            const NvApp& liveApp = m_Computer->appList.at(resolution.index);
+            effectiveId = liveApp.id;
+            // Preserve a known selected UUID if the live catalog omitted it;
+            // resolveLiveAppForSelection previously rejected conflicting ones.
+            if (!liveApp.uuid.isEmpty()) {
+                effectiveUuid = liveApp.uuid;
+            }
+        }
+
+        if (!m_Computer->setRetainedHiddenPreference(effectiveId, effectiveUuid, hidden, liveAppPresent)) {
+            return;
+        }
+
+        if (liveAppPresent) {
+            NvApp& app = m_Computer->appList[resolution.index];
+            app.hidden = hidden;
+            app.hiddenEdited = true;
+        }
     }
 
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);

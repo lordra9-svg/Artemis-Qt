@@ -76,6 +76,9 @@ public:
     bool
     setRetainedDirectLaunchPreference(int appId, const QString& appUuid, bool directLaunch, bool liveAppPresent);
 
+    bool
+    setRetainedHiddenPreference(int appId, const QString& appUuid, bool hidden, bool liveAppPresent);
+
     enum PairState
     {
         PS_UNKNOWN,
