@@ -5,6 +5,7 @@
 #include "streaming/session.h"
 
 #include <QAbstractListModel>
+#include <QSet>
 
 class AppModel : public QAbstractListModel
 {
@@ -37,9 +38,9 @@ public:
 
     Q_INVOKABLE void quitRunningApp();
 
-    Q_INVOKABLE void setAppHidden(int appIndex, bool hidden);
+    Q_INVOKABLE bool setAppHidden(int appIndex, bool hidden);
 
-    Q_INVOKABLE void setAppDirectLaunch(int appIndex, bool directLaunch);
+    Q_INVOKABLE bool setAppDirectLaunch(int appIndex, bool directLaunch);
 
     QVariant data(const QModelIndex &index, int role) const override;
 
@@ -60,12 +61,13 @@ private:
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 
-    bool isAppCurrentlyVisible(const NvApp& app);
+    bool isAppKeptVisibleWhileHidden(const NvApp& app);
 
     NvComputer* m_Computer;
     BoxArtManager m_BoxArtManager;
     ComputerManager* m_ComputerManager;
     QVector<NvApp> m_VisibleApps, m_AllApps;
+    QSet<int> m_KeptVisibleHiddenAppIds;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
 };

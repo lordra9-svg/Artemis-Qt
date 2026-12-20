@@ -189,15 +189,9 @@ void AppModel::quitRunningApp()
     m_ComputerManager->quitRunningApp(m_Computer);
 }
 
-bool AppModel::isAppCurrentlyVisible(const NvApp& app)
+bool AppModel::isAppKeptVisibleWhileHidden(const NvApp& app)
 {
-    for (const NvApp& visibleApp : m_VisibleApps) {
-        if (app.id == visibleApp.id) {
-            return true;
-        }
-    }
-
-    return false;
+    return app.hidden && m_KeptVisibleHiddenAppIds.contains(app.id);
 }
 
 QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
@@ -205,10 +199,11 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
     QVector<NvApp> visibleApps;
 
     for (const NvApp& app : appList) {
-        // Don't immediately hide games that were previously visible. This
-        // allows users to easily uncheck the "Hide App" checkbox if they
-        // check it by mistake.
-        if (m_ShowHiddenGames || !app.hidden || isAppCurrentlyVisible(app)) {
+        // Keep a hidden app visible only when the user just hid it in the
+        // current grid. This allows them to easily uncheck the "Hide App"
+        // checkbox if they checked it by mistake, without keeping rows that a
+        // restored catalog marks hidden.
+        if (m_ShowHiddenGames || !app.hidden || isAppKeptVisibleWhileHidden(app)) {
             visibleApps.append(app);
         }
     }
@@ -219,6 +214,16 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
 void AppModel::updateAppList(QVector<NvApp> newList)
 {
     m_AllApps = newList;
+
+    // Drop keep-visible exceptions for apps that are no longer hidden or are
+    // absent from the latest catalog.
+    QSet<int> keptHiddenIds;
+    for (const NvApp& app : newList) {
+        if (app.hidden && m_KeptVisibleHiddenAppIds.contains(app.id)) {
+            keptHiddenIds.insert(app.id);
+        }
+    }
+    m_KeptVisibleHiddenAppIds = keptHiddenIds;
 
     QVector<NvApp> newVisibleList = getVisibleApps(newList);
 
@@ -276,7 +281,7 @@ void AppModel::updateAppList(QVector<NvApp> newList)
     Q_ASSERT(newVisibleList == m_VisibleApps);
 }
 
-void AppModel::setAppHidden(int appIndex, bool hidden)
+bool AppModel::setAppHidden(int appIndex, bool hidden)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
     const NvApp selectedApp = m_VisibleApps.at(appIndex);
@@ -292,7 +297,7 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
             // no live row is present, but never an ambiguous or conflicting
             // selection.
             qWarning() << "Refusing to update hidden state for unverified app selection:" << selectedId;
-            return;
+            return false;
         }
 
         const bool liveAppPresent = resolution.index >= 0;
@@ -309,7 +314,15 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
         }
 
         if (!m_Computer->setRetainedHiddenPreference(effectiveId, effectiveUuid, hidden, liveAppPresent)) {
-            return;
+            return false;
+        }
+
+        if (hidden) {
+            m_KeptVisibleHiddenAppIds.insert(effectiveId);
+        }
+        else {
+            m_KeptVisibleHiddenAppIds.remove(effectiveId);
+            m_KeptVisibleHiddenAppIds.remove(selectedId);
         }
 
         if (liveAppPresent) {
@@ -320,9 +333,10 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
     }
 
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);
+    return true;
 }
 
-void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
+bool AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
     const NvApp selectedApp = m_VisibleApps.at(appIndex);
@@ -337,7 +351,7 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
             // An opt-in must be backed by a verified current live row, and a
             // conflicting or ambiguous selection must never rewrite state.
             qWarning() << "Refusing to update direct launch for unverified app selection:" << selectedId;
-            return;
+            return false;
         }
 
         const bool liveAppPresent = resolution.index >= 0;
@@ -354,7 +368,7 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
         }
 
         if (!m_Computer->setRetainedDirectLaunchPreference(effectiveId, effectiveUuid, directLaunch, liveAppPresent)) {
-            return;
+            return false;
         }
 
         if (liveAppPresent) {
@@ -368,7 +382,7 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
             }
             m_Computer->appList[resolution.index].directLaunchEdited = true;
         }
-        else {
+        else if (directLaunch) {
             // A retained-only selection has no live row to arm, so ensure no
             // live row remains armed from a previous selection.
             for (NvApp& app : m_Computer->appList) {
@@ -378,6 +392,7 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
     }
 
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);
+    return true;
 }
 
 void AppModel::handleComputerStateChanged(NvComputer* computer)

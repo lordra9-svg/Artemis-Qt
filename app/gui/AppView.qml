@@ -314,7 +314,12 @@ CenteredGridView {
                     checkable: true
                     checked: model.directLaunch
                     text: qsTr("Direct Launch")
-                    onTriggered: appModel.setAppDirectLaunch(model.index, !model.directLaunch)
+                    onTriggered: {
+                        if (!appModel.setAppDirectLaunch(model.index, !model.directLaunch)) {
+                            preferenceRejectedDialog.text = qsTr("Unable to change Direct Launch for %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                            preferenceRejectedDialog.open()
+                        }
+                    }
                     enabled: !model.hidden
 
                     ToolTip.text: qsTr("Launch this app immediately when the host is selected, bypassing the app selection grid.")
@@ -327,7 +332,12 @@ CenteredGridView {
                     checkable: true
                     checked: model.hidden
                     text: qsTr("Hide Game")
-                    onTriggered: appModel.setAppHidden(model.index, !model.hidden)
+                    onTriggered: {
+                        if (!appModel.setAppHidden(model.index, !model.hidden)) {
+                            preferenceRejectedDialog.text = qsTr("Unable to change Hide Game for %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                            preferenceRejectedDialog.open()
+                        }
+                    }
                     enabled: model.hidden || (!model.running && !model.directLaunch)
 
                     ToolTip.text: qsTr("Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.").arg(qsTr("View All Apps"))
@@ -379,6 +389,11 @@ CenteredGridView {
         }
 
         onAccepted: quitApp()
+    }
+
+    NavigableMessageDialog {
+        id: preferenceRejectedDialog
+        standardButtons: Dialog.Ok
     }
 
     ScrollBar.vertical: ScrollBar {}
