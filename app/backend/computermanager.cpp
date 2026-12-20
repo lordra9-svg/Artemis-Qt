@@ -1373,8 +1373,8 @@ class PendingQuitTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingQuitTask(ComputerManager* computerManager, NvComputer* computer)
-        : m_Computer(computer)
+    PendingQuitTask(ComputerManager* computerManager, NvComputer* computer, int expectedAppId)
+        : m_Computer(computer), m_ExpectedAppId(expectedAppId)
     {
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::quitAppCompleted);
@@ -1394,12 +1394,27 @@ private:
         NvHTTP http(m_Computer);
 
         try {
-            int quitTargetAppId;
+            // Do not issue the host-wide cancel if the cached running app
+            // changed since the user confirmed quitting it.
+            bool expectedMatches = false;
+            bool failQuit = false;
             {
-                QReadLocker lock(&m_Computer->lock);
-                quitTargetAppId = m_Computer->currentGameId;
+                QWriteLocker lock(&m_Computer->lock);
+                if (m_Computer->currentGameId == m_ExpectedAppId) {
+                    expectedMatches = true;
+                } else if (m_Computer->pendingQuit) {
+                    m_Computer->pendingQuit = false;
+                    failQuit = true;
+                }
             }
-            if (quitTargetAppId != 0) {
+            if (!expectedMatches) {
+                if (failQuit) {
+                    emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
+                }
+                return;
+            }
+
+            if (m_ExpectedAppId != 0) {
                 http.quitApp();
             }
 
@@ -1407,19 +1422,23 @@ private:
             // app. Only clear the cached running ID if no newer poller state
             // installed a different app while we were waiting.
             bool publishCompletion = false;
+            failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
-                if (m_Computer->currentGameId == quitTargetAppId) {
+                if (m_Computer->currentGameId == m_ExpectedAppId) {
                     m_Computer->currentGameId = 0;
                     publishCompletion = true;
-                } else if (m_Computer->currentGameId != 0) {
+                } else if (m_Computer->currentGameId != 0 && m_Computer->pendingQuit) {
                     // A successor app is already running; let that state
-                    // stand and disarm this stale quit's pending flag.
+                    // stand and report the cancelled quit attempt.
                     m_Computer->pendingQuit = false;
+                    failQuit = true;
                 }
             }
             if (publishCompletion) {
                 emit quitAppSucceeded();
+            } else if (failQuit) {
+                emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
             }
         } catch (const GfeHttpResponseException& e) {
             {
@@ -1444,14 +1463,15 @@ private:
     }
 
     NvComputer* m_Computer;
+    int m_ExpectedAppId;
 };
 
-void ComputerManager::quitRunningApp(NvComputer* computer)
+void ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
 {
     QWriteLocker lock(&computer->lock);
     computer->pendingQuit = true;
 
-    PendingQuitTask* quit = new PendingQuitTask(this, computer);
+    PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId);
     QThreadPool::globalInstance()->start(quit);
 }
 

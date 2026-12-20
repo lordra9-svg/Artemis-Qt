@@ -418,7 +418,8 @@ CenteredGridView {
             }
 
             var component = Qt.createComponent("QuitSegue.qml")
-            var params = {"appName": appName, "quitRunningAppFn": function() { appModel.quitRunningApp() }}
+            var expectedRunningAppId = runningAppId
+            var params = {"appName": appName, "quitRunningAppFn": function() { appModel.quitRunningApp(expectedRunningAppId) }}
             if (segueToStream) {
                 // Store the session and app name if we're going to stream after
                 // successfully quitting the old app.

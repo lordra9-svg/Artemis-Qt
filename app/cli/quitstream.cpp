@@ -82,7 +82,13 @@ public:
                 if (event.computer->pairState == NvComputer::PS_PAIRED) {
                     m_State = StateQuitApp;
                     emit q->quittingApp();
-                    m_ComputerManager->quitRunningApp(event.computer);
+
+                    int runningAppId;
+                    {
+                        QReadLocker lock(&event.computer->lock);
+                        runningAppId = event.computer->currentGameId;
+                    }
+                    m_ComputerManager->quitRunningApp(event.computer, runningAppId);
                 } else {
                     m_State = StateFailure;
                     QString msg = QObject::tr("Computer %1 has not been paired. "

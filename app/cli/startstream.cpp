@@ -191,11 +191,13 @@ public:
                         m_HasSelectedApp = true;
                     }
                     m_TimeoutTimer->stop();
-                    if (isNotStreaming() || isStreamingApp(app)) {
+                    const int runningAppId = getCurrentGameId();
+                    if (runningAppId == 0 || runningAppId == app.id) {
                         setState(StateStartSession);
                         session = new Session(m_Computer, app, m_Preferences);
                         emit q->sessionCreated(app.name, session);
                     } else {
+                        m_QuitTargetAppId = runningAppId;
                         emit q->appQuitRequired(getCurrentAppName(appList));
                     }
                 }
@@ -205,7 +207,7 @@ public:
         // confirmation dialog
         case Event::AppQuitRequested:
             if (m_State == StateSeekApp) {
-                m_ComputerManager->quitRunningApp(m_Computer);
+                m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
             }
             break;
         // Occurs when the previous app quit has been completed, handles quitting errors if any
@@ -244,6 +246,12 @@ public:
         return m_State == StateSeekApp && m_StateGeneration == generation;
     }
 
+    int getCurrentGameId() const
+    {
+        QReadLocker lock(&m_Computer->lock);
+        return m_Computer->currentGameId;
+    }
+
     int getAppIndex(const QVector<NvApp>& appList) const
     {
         for (int i = 0; i < appList.length(); i++) {
@@ -269,20 +277,11 @@ public:
         return matches == 1 ? matchIndex : -1;
     }
 
-    bool isNotStreaming() const
-    {
-        return m_Computer->currentGameId == 0;
-    }
-
-    bool isStreamingApp(NvApp app) const
-    {
-        return m_Computer->currentGameId == app.id;
-    }
-
     QString getCurrentAppName(const QVector<NvApp>& appList) const
     {
+        const int currentGameId = getCurrentGameId();
         for (const NvApp& app : appList) {
-            if (m_Computer->currentGameId == app.id) {
+            if (currentGameId == app.id) {
                 return app.name;
             }
         }
@@ -301,6 +300,7 @@ public:
     bool m_FetchInFlight = false;
     NvApp m_SelectedApp;
     bool m_HasSelectedApp = false;
+    int m_QuitTargetAppId = 0;
     QTimer *m_TimeoutTimer;
 };
 
