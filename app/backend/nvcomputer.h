@@ -76,6 +76,12 @@ public:
     bool
     isAppListComplete() const;
 
+    // Returns the app catalog and its completeness flag from one consistent
+    // lock acquisition so readers cannot pair an old completeness flag with a
+    // newer list. Callers must not already hold this computer's write lock.
+    QVector<NvApp>
+    snapshotAppList(bool* complete) const;
+
     bool
     setRetainedDirectLaunchPreference(int appId, const QString& appUuid, bool directLaunch, bool liveAppPresent);
 

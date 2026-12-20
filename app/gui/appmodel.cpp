@@ -89,7 +89,9 @@ void AppModel::initialize(ComputerManager* computerManager, int computerIndex, b
     m_CurrentGameId = m_Computer->currentGameId;
     m_ShowHiddenGames = showHiddenGames;
 
-    updateAppList(m_Computer->appList, m_Computer->isAppListComplete());
+    bool appListComplete = false;
+    QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete);
+    updateAppList(appList, appListComplete);
 }
 
 int AppModel::getRunningAppId()
@@ -120,6 +122,13 @@ Session* AppModel::createSessionForApp(int appIndex)
 
 int AppModel::getDirectLaunchAppIndex()
 {
+    // Cached rows may still carry directLaunch flags while a filtered or
+    // incomplete catalog is displayed. Only an authoritative complete catalog
+    // may select an automatic launch target.
+    if (!m_AllAppsComplete) {
+        return -1;
+    }
+
     for (int i = 0; i < m_VisibleApps.count(); i++) {
         if (m_VisibleApps[i].directLaunch) {
             return i;
@@ -189,13 +198,36 @@ void AppModel::quitRunningApp()
     m_ComputerManager->quitRunningApp(m_Computer);
 }
 
-bool AppModel::isAppKeptVisibleWhileHidden(const NvApp& app)
+bool AppModel::isAppKeptVisibleWhileHidden(const NvApp& app,
+                                           const QHash<QString, int>& uuidCounts,
+                                           const QHash<int, int>& idCounts)
 {
-    return app.hidden && m_KeptVisibleHiddenAppIds.contains(app.id);
+    if (!app.hidden) {
+        return false;
+    }
+
+    const bool uuidUnique = !app.uuid.isEmpty() && uuidCounts.value(app.uuid) == 1;
+    if (uuidUnique && m_KeptVisibleHiddenAppUuids.contains(app.uuid)) {
+        return true;
+    }
+
+    // Fall back to numeric identity only when no unique UUID identifies this
+    // row, and only for an unambiguous numeric ID.
+    return !uuidUnique && idCounts.value(app.id) == 1 &&
+            m_KeptVisibleHiddenAppIds.contains(app.id);
 }
 
 QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
 {
+    QHash<QString, int> uuidCounts;
+    QHash<int, int> idCounts;
+    for (const NvApp& app : appList) {
+        if (!app.uuid.isEmpty()) {
+            uuidCounts[app.uuid]++;
+        }
+        idCounts[app.id]++;
+    }
+
     QVector<NvApp> visibleApps;
 
     for (const NvApp& app : appList) {
@@ -203,7 +235,8 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
         // current grid. This allows them to easily uncheck the "Hide App"
         // checkbox if they checked it by mistake, without keeping rows that a
         // restored catalog marks hidden.
-        if (m_ShowHiddenGames || !app.hidden || isAppKeptVisibleWhileHidden(app)) {
+        if (m_ShowHiddenGames || !app.hidden ||
+                isAppKeptVisibleWhileHidden(app, uuidCounts, idCounts)) {
             visibleApps.append(app);
         }
     }
@@ -216,18 +249,39 @@ void AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     m_AllApps = newList;
     m_AllAppsComplete = appListComplete;
 
+    QHash<QString, int> uuidCounts;
+    QHash<int, int> idCounts;
+    for (const NvApp& app : newList) {
+        if (!app.uuid.isEmpty()) {
+            uuidCounts[app.uuid]++;
+        }
+        idCounts[app.id]++;
+    }
+
     // Drop keep-visible exceptions only for authoritative complete catalogs.
     // Filtered catalogs may omit records or clear hidden flags, so pruning
     // here would discard an explicit user hide exception before a complete
     // refresh restores the row. Explicit unhide clears the exception in
     // setAppHidden().
     if (appListComplete) {
+        QSet<QString> keptHiddenUuids;
         QSet<int> keptHiddenIds;
         for (const NvApp& app : newList) {
-            if (app.hidden && m_KeptVisibleHiddenAppIds.contains(app.id)) {
+            if (!app.hidden) {
+                continue;
+            }
+
+            const bool uuidUnique = !app.uuid.isEmpty() &&
+                    uuidCounts.value(app.uuid) == 1;
+            if (uuidUnique && m_KeptVisibleHiddenAppUuids.contains(app.uuid)) {
+                keptHiddenUuids.insert(app.uuid);
+            }
+            else if (!uuidUnique && idCounts.value(app.id) == 1 &&
+                     m_KeptVisibleHiddenAppIds.contains(app.id)) {
                 keptHiddenIds.insert(app.id);
             }
         }
+        m_KeptVisibleHiddenAppUuids = keptHiddenUuids;
         m_KeptVisibleHiddenAppIds = keptHiddenIds;
     }
 
@@ -324,9 +378,34 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
         }
 
         if (hidden) {
-            m_KeptVisibleHiddenAppIds.insert(effectiveId);
+            int uuidCount = 0;
+            if (!effectiveUuid.isEmpty()) {
+                for (const NvApp& app : m_Computer->appList) {
+                    if (!app.uuid.isEmpty() && app.uuid == effectiveUuid) {
+                        uuidCount++;
+                    }
+                }
+            }
+
+            // Prefer a unique UUID so the row follows the same app if a later
+            // complete catalog changes its numeric ID. Only rows without a
+            // unique UUID fall back to the numeric ID.
+            if (!effectiveUuid.isEmpty() && uuidCount <= 1) {
+                m_KeptVisibleHiddenAppUuids.insert(effectiveUuid);
+                m_KeptVisibleHiddenAppIds.remove(effectiveId);
+                m_KeptVisibleHiddenAppIds.remove(selectedId);
+            }
+            else {
+                m_KeptVisibleHiddenAppIds.insert(effectiveId);
+            }
         }
         else {
+            if (!effectiveUuid.isEmpty()) {
+                m_KeptVisibleHiddenAppUuids.remove(effectiveUuid);
+            }
+            if (!selectedUuid.isEmpty()) {
+                m_KeptVisibleHiddenAppUuids.remove(selectedUuid);
+            }
             m_KeptVisibleHiddenAppIds.remove(effectiveId);
             m_KeptVisibleHiddenAppIds.remove(selectedId);
         }
@@ -419,10 +498,11 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // First, process additions/removals from the app list. This
     // is required because the new game may now be running, so
     // we can't check that first.
-    const bool appListComplete = computer->isAppListComplete();
-    if (computer->appList != m_AllApps ||
+    bool appListComplete = false;
+    QVector<NvApp> appList = computer->snapshotAppList(&appListComplete);
+    if (appList != m_AllApps ||
             appListComplete != m_AllAppsComplete) {
-        updateAppList(computer->appList, appListComplete);
+        updateAppList(appList, appListComplete);
     }
 
     // Finally, process changes to the active app

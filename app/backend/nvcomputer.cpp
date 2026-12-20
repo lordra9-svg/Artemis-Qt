@@ -46,8 +46,11 @@ namespace {
 //   observed catalogs.
 // - An observed absence from a complete catalog drops the numeric-ID binding
 //   (id = 0) while preserving the retained choice, so a later successor
-//   reusing the ID cannot inherit it. A matching UUID can still rebind the
-//   choice.
+//   reusing the ID cannot inherit it. A retained preference with a known UUID
+//   never keeps an unmatched numeric fallback (even when that UUID appears on
+//   ambiguous duplicate rows); a later unique UUID match can still rebind the
+//   choice. UUID-less preferences keep their numeric binding only while that
+//   ID remains present in a complete catalog.
 // - A catalog containing incomplete/dropped records is non-authoritative:
 //   valid siblings are kept, but retained preferences are neither transferred
 //   nor applied nor detached (by UUID or numeric ID) until a complete catalog
@@ -285,20 +288,20 @@ void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps,
         }
     }
 
-    // A retained preference with no observable identity in this complete
-    // non-empty catalog must not keep a numeric-ID fallback that could
-    // bind a later successor reusing that ID. Drop only the numeric
-    // binding; the preference survives and can still match by UUID if
-    // the app returns.
+    // A retained preference left unmatched by this complete non-empty
+    // catalog must not keep a numeric-ID fallback that could bind a later
+    // successor reusing that ID. A known-UUID preference always expires its
+    // numeric fallback here, including when its UUID appears on ambiguous
+    // duplicate rows or when the old ID is already gone; the preference
+    // survives and can still rebind through a later unique UUID match.
+    // UUID-less preferences keep the continuous-ID fallback until that ID is
+    // observed absent from a complete catalog.
     for (int j = 0; j < retained.size(); j++) {
         if (matchedPref[j]) {
             continue;
         }
         const NvApp& pref = retained[j];
-        const bool identityPresent = !pref.uuid.isEmpty()
-                ? appUuidCounts.value(pref.uuid) > 0
-                : appIdCounts.value(pref.id) > 0;
-        if (!identityPresent) {
+        if (!pref.uuid.isEmpty() || appIdCounts.value(pref.id) == 0) {
             retained[j].id = 0;
         }
     }
@@ -565,7 +568,17 @@ bool NvComputer::isEqualSerialized(const NvComputer &that) const
 
 bool NvComputer::isAppListComplete() const
 {
+    QReadLocker readLocker(&lock);
     return appListComplete;
+}
+
+QVector<NvApp> NvComputer::snapshotAppList(bool* complete) const
+{
+    QReadLocker readLocker(&lock);
+    if (complete != nullptr) {
+        *complete = appListComplete;
+    }
+    return appList;
 }
 
 void NvComputer::sortAppList()
