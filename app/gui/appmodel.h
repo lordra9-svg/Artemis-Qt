@@ -33,6 +33,8 @@ public:
 
     Q_INVOKABLE int getDirectLaunchAppIndex();
 
+    Q_INVOKABLE bool isAppListComplete() const;
+
     Q_INVOKABLE int getRunningAppId();
 
     Q_INVOKABLE QString getRunningAppName();
@@ -58,20 +60,27 @@ signals:
     void computerLost();
 
 private:
+    struct KeptVisibleHiddenApp
+    {
+        QString uuid;
+        int lastId = 0;
+    };
+
     void updateAppList(QVector<NvApp> newList, bool appListComplete);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 
-    bool isAppKeptVisibleWhileHidden(const NvApp& app,
-                                     const QHash<QString, int>& uuidCounts,
-                                     const QHash<int, int>& idCounts);
+    bool matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,
+                                   const QVector<NvApp>& appList,
+                                   const QHash<QString, int>& uuidCounts,
+                                   const QHash<int, int>& idCounts,
+                                   int* matchedRowIndex) const;
 
     NvComputer* m_Computer;
     BoxArtManager m_BoxArtManager;
     ComputerManager* m_ComputerManager;
     QVector<NvApp> m_VisibleApps, m_AllApps;
-    QSet<int> m_KeptVisibleHiddenAppIds;
-    QSet<QString> m_KeptVisibleHiddenAppUuids;
+    QVector<KeptVisibleHiddenApp> m_KeptVisibleHiddenApps;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
     bool m_AllAppsComplete = false;

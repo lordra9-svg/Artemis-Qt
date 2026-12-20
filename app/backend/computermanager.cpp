@@ -106,27 +106,58 @@ private:
 
         QVector<NvApp> appList;
         bool appListComplete = true;
+        bool catalogRejected = false;
+        QString rejectionReason;
 
         try {
             appList = http.getAppList(&appListComplete);
-        } catch (...) {
+        } catch (const QtNetworkReplyException& e) {
+            // Network failures are handled by the polling/online state and
+            // must not masquerade as an authoritative catalog rejection.
+            qWarning() << "App list request failed for" << m_Computer->name << ":" << e.toQString();
             return false;
+        } catch (const GfeHttpResponseException& e) {
+            if (e.getStatusCode() == 401 &&
+                    QString::fromUtf8(e.getStatusMessage()) == QStringLiteral("Server certificate mismatch")) {
+                // TLS handshake failure is a connection problem, not a
+                // server-provided catalog response.
+                return false;
+            }
+            catalogRejected = true;
+            rejectionReason = e.toQString();
+        } catch (const std::exception& e) {
+            catalogRejected = true;
+            rejectionReason = QString::fromUtf8(e.what());
+        } catch (...) {
+            catalogRejected = true;
+            rejectionReason = QStringLiteral("invalid app list response");
         }
 
         QWriteLocker lock(&m_Computer->lock);
+
+        auto markCatalogIncomplete = [&]() {
+            // Keep cached display rows, but make them non-authoritative so
+            // stale Direct Launch/manual launch and preference edits are
+            // blocked until a complete catalog is accepted.
+            changed = m_Computer->updateAppList(m_Computer->appList, false);
+            return true;
+        };
+
+        if (catalogRejected) {
+            qWarning() << "Rejecting invalid app list response for"
+                       << m_Computer->name << ":" << rejectionReason;
+            return markCatalogIncomplete();
+        }
+
         if (appList.isEmpty()) {
-            if (!appListComplete) {
-                // Only incomplete records were returned. Keep cached rows but
-                // mark the catalog non-authoritative so preference edits are
-                // rejected until a complete refresh succeeds.
-                changed = m_Computer->updateAppList(m_Computer->appList, false);
-                return true;
-            }
-            return false;
+            // Incomplete records or an empty response keep cached rows for
+            // display but mark the catalog non-authoritative so a dropped
+            // target cannot remain authorized for Direct Launch.
+            return markCatalogIncomplete();
         }
         if (hasDuplicateNonzeroAppIds(appList) && m_Computer->apolloVersion.isEmpty()) {
             qWarning() << "Rejecting app list with duplicate app IDs for non-Apollo host" << m_Computer->name;
-            return false;
+            return markCatalogIncomplete();
         }
         changed = m_Computer->updateAppList(appList, appListComplete);
         return true;

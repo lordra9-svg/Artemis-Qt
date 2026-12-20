@@ -64,6 +64,58 @@ namespace {
 //   swaps apps on one numeric ID without an intervening absence or UUIDs
 //   cannot be distinguished from a rename by numeric fallback.
 
+bool isLiveSelectionUuidCompatible(const QVector<NvApp>& appList,
+                                    const QHash<QString, int>& liveUuidCounts,
+                                    const QHash<int, int>& liveIdCounts,
+                                    int appId,
+                                    const QString& appUuid)
+{
+    if (appUuid.isEmpty()) {
+        return true;
+    }
+    if (liveIdCounts.value(appId) != 1) {
+        return false;
+    }
+    for (const NvApp& app : appList) {
+        if (app.id != appId) {
+            continue;
+        }
+        if (app.uuid == appUuid) {
+            return true;
+        }
+        // The live row may temporarily omit the selected UUID, but only if
+        // that UUID no longer exists on another live row.
+        return app.uuid.isEmpty() && liveUuidCounts.value(appUuid) == 0;
+    }
+    return false;
+}
+
+bool canPreserveSelectedUuid(const QVector<NvApp>& appList,
+                             const QHash<QString, int>& liveUuidCounts,
+                             const QHash<int, int>& liveIdCounts,
+                             int appId,
+                             const QString& appUuid)
+{
+    if (appUuid.isEmpty()) {
+        return false;
+    }
+    if (liveUuidCounts.value(appUuid) == 1) {
+        for (const NvApp& app : appList) {
+            if (!app.uuid.isEmpty() && app.uuid == appUuid) {
+                return app.id == appId;
+            }
+        }
+        return false;
+    }
+    if (liveUuidCounts.value(appUuid) != 0) {
+        // Duplicate UUIDs are ambiguous; numeric identity may still be used
+        // only if the live row itself matches.
+        return false;
+    }
+    return isLiveSelectionUuidCompatible(appList, liveUuidCounts, liveIdCounts,
+                                         appId, appUuid);
+}
+
 void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& apps, bool authoritative)
 {
     if (!authoritative) {
@@ -998,7 +1050,11 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
 
         if (!appUuid.isEmpty()) {
             const bool liveUuidUnique = !liveAppPresent || liveUuidCounts.value(appUuid) == 1;
-            if (liveUuidUnique && retainedUuidCounts.value(appUuid) == 1) {
+            const bool liveUuidPreserved = liveAppPresent &&
+                    canPreserveSelectedUuid(appList, liveUuidCounts, liveIdCounts,
+                                            appId, appUuid);
+            if ((liveUuidUnique || liveUuidPreserved) &&
+                    retainedUuidCounts.value(appUuid) == 1) {
                 for (int i = 0; i < retainedAppPreferences.size(); i++) {
                     const NvApp& pref = retainedAppPreferences[i];
                     if (!pref.uuid.isEmpty() && pref.uuid == appUuid) {
@@ -1015,6 +1071,11 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
             return QVector<int>();
         }
 
+        if (liveAppPresent &&
+                !isLiveSelectionUuidCompatible(appList, liveUuidCounts, liveIdCounts,
+                                               appId, appUuid)) {
+            return QVector<int>();
+        }
         const bool liveIdUnique = !liveAppPresent || liveIdCounts.value(appId) == 1;
         if (!liveIdUnique || retainedIdCounts.value(appId) != 1) {
             return QVector<int>();
@@ -1045,9 +1106,22 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
     QVector<NvApp> updatedPreferences = retainedAppPreferences;
     int targetIndex = targets.size() == 1 ? targets.first() : -1;
 
+    auto bindTargetIdentity = [&](NvApp& pref) {
+        if (!liveAppPresent) {
+            return;
+        }
+        pref.id = appId;
+        if (pref.uuid.isEmpty() &&
+                canPreserveSelectedUuid(appList, liveUuidCounts, liveIdCounts,
+                                        appId, appUuid)) {
+            pref.uuid = appUuid;
+        }
+    };
+
     if (!hidden) {
         if (targetIndex >= 0) {
             NvApp& pref = updatedPreferences[targetIndex];
+            bindTargetIdentity(pref);
             pref.hidden = false;
             if (!pref.hidden && !pref.directLaunch) {
                 updatedPreferences.removeAt(targetIndex);
@@ -1075,14 +1149,20 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
         if (targetIndex < 0 && liveAppPresent) {
             // No retained entry exists yet for the newly hidden live app.
             const bool uuidUnique = !appUuid.isEmpty() && liveUuidCounts.value(appUuid) == 1;
-            const bool idUnique = appListComplete && liveIdCounts.value(appId) == 1;
-            if (uuidUnique || idUnique) {
+            const bool preserveUuid = canPreserveSelectedUuid(
+                    appList, liveUuidCounts, liveIdCounts, appId, appUuid);
+            const bool idUnique = appListComplete && liveIdCounts.value(appId) == 1 &&
+                    isLiveSelectionUuidCompatible(appList, liveUuidCounts, liveIdCounts,
+                                                  appId, appUuid);
+            if (preserveUuid || idUnique) {
                 NvApp pref;
                 pref.id = appId;
-                pref.uuid = uuidUnique ? appUuid : QString();
+                pref.uuid = preserveUuid ? appUuid : QString();
                 for (const NvApp& app : appList) {
-                    if (uuidUnique ? (!app.uuid.isEmpty() && app.uuid == appUuid)
-                                   : (app.id == appId)) {
+                    if (preserveUuid
+                            ? (uuidUnique ? (!app.uuid.isEmpty() && app.uuid == appUuid)
+                                          : (app.id == appId))
+                            : (app.id == appId)) {
                         pref.directLaunch = app.directLaunch;
                         break;
                     }
@@ -1095,6 +1175,7 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
         if (targetIndex < 0) {
             return false;
         }
+        bindTargetIdentity(updatedPreferences[targetIndex]);
         updatedPreferences[targetIndex].hidden = true;
     }
 
@@ -1137,7 +1218,8 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
             app.directLaunchEdited = false;
         }
         applyRetainedAppPreferences(validationPreferences, validationApps, appListComplete);
-        if (liveIndex < 0 || validationApps[liveIndex].hidden != hidden) {
+        if (liveIndex < 0 || appList.at(liveIndex).id != appId ||
+                validationApps[liveIndex].hidden != hidden) {
             // Reject before mutating state if the accepted choice cannot be
             // restored on the next unchanged refresh, so ambiguous retained
             // preferences are preserved and the live row stays unchanged.
@@ -1199,7 +1281,11 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
 
         if (!appUuid.isEmpty()) {
             const bool liveUuidUnique = !liveAppPresent || liveUuidCounts.value(appUuid) == 1;
-            if (liveUuidUnique && retainedUuidCounts.value(appUuid) == 1) {
+            const bool liveUuidPreserved = liveAppPresent &&
+                    canPreserveSelectedUuid(appList, liveUuidCounts, liveIdCounts,
+                                            appId, appUuid);
+            if ((liveUuidUnique || liveUuidPreserved) &&
+                    retainedUuidCounts.value(appUuid) == 1) {
                 for (int i = 0; i < retainedAppPreferences.size(); i++) {
                     const NvApp& pref = retainedAppPreferences[i];
                     if (!pref.uuid.isEmpty() && pref.uuid == appUuid) {
@@ -1216,6 +1302,11 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
             return QVector<int>();
         }
 
+        if (liveAppPresent &&
+                !isLiveSelectionUuidCompatible(appList, liveUuidCounts, liveIdCounts,
+                                               appId, appUuid)) {
+            return QVector<int>();
+        }
         const bool liveIdUnique = !liveAppPresent || liveIdCounts.value(appId) == 1;
         if (!liveIdUnique || retainedIdCounts.value(appId) != 1) {
             return QVector<int>();
@@ -1243,6 +1334,18 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
 
     const QVector<int> targets = resolveTargets();
 
+    auto bindTargetIdentity = [&](NvApp& pref) {
+        if (!liveAppPresent) {
+            return;
+        }
+        pref.id = appId;
+        if (pref.uuid.isEmpty() &&
+                canPreserveSelectedUuid(appList, liveUuidCounts, liveIdCounts,
+                                        appId, appUuid)) {
+            pref.uuid = appUuid;
+        }
+    };
+
     if (!directLaunch) {
         if (targets.size() != 1) {
             // The matching retained target could not be identified uniquely.
@@ -1258,6 +1361,7 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
             return true;
         }
         NvApp& pref = retainedAppPreferences[targets.first()];
+        bindTargetIdentity(pref);
         pref.directLaunch = false;
         if (!pref.hidden && !pref.directLaunch) {
             retainedAppPreferences.removeAt(targets.first());
@@ -1278,14 +1382,20 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
         // Record it using a binding that applyRetainedAppPreferences() can
         // actually restore on the next catalog refresh.
         const bool uuidUnique = !appUuid.isEmpty() && liveUuidCounts.value(appUuid) == 1;
-        const bool idUnique = appListComplete && liveIdCounts.value(appId) == 1;
-        if (uuidUnique || idUnique) {
+        const bool preserveUuid = canPreserveSelectedUuid(
+                appList, liveUuidCounts, liveIdCounts, appId, appUuid);
+        const bool idUnique = appListComplete && liveIdCounts.value(appId) == 1 &&
+                isLiveSelectionUuidCompatible(appList, liveUuidCounts, liveIdCounts,
+                                              appId, appUuid);
+        if (preserveUuid || idUnique) {
             NvApp pref;
             pref.id = appId;
-            pref.uuid = uuidUnique ? appUuid : QString();
+            pref.uuid = preserveUuid ? appUuid : QString();
             for (const NvApp& app : appList) {
-                if (uuidUnique ? (!app.uuid.isEmpty() && app.uuid == appUuid)
-                               : (app.id == appId)) {
+                if (preserveUuid
+                        ? (uuidUnique ? (!app.uuid.isEmpty() && app.uuid == appUuid)
+                                      : (app.id == appId))
+                        : (app.id == appId)) {
                     pref.hidden = app.hidden;
                     break;
                 }
@@ -1300,6 +1410,7 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
         return false;
     }
 
+    bindTargetIdentity(updatedPreferences[targetIndex]);
     for (int i = updatedPreferences.size() - 1; i >= 0; i--) {
         NvApp& pref = updatedPreferences[i];
         pref.directLaunch = i == targetIndex;

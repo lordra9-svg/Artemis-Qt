@@ -114,10 +114,22 @@ QString AppModel::getRunningAppName()
 
 Session* AppModel::createSessionForApp(int appIndex)
 {
-    Q_ASSERT(appIndex < m_VisibleApps.count());
+    if (!m_AllAppsComplete) {
+        qWarning() << "Refusing to create a session from an unverified app catalog";
+        return nullptr;
+    }
+    if (appIndex < 0 || appIndex >= m_VisibleApps.count()) {
+        qWarning() << "Invalid app index for session creation:" << appIndex;
+        return nullptr;
+    }
     NvApp app = m_VisibleApps.at(appIndex);
 
     return new Session(m_Computer, app);
+}
+
+bool AppModel::isAppListComplete() const
+{
+    return m_AllAppsComplete;
 }
 
 int AppModel::getDirectLaunchAppIndex()
@@ -198,23 +210,65 @@ void AppModel::quitRunningApp()
     m_ComputerManager->quitRunningApp(m_Computer);
 }
 
-bool AppModel::isAppKeptVisibleWhileHidden(const NvApp& app,
+bool AppModel::matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,
+                                           const QVector<NvApp>& appList,
                                            const QHash<QString, int>& uuidCounts,
-                                           const QHash<int, int>& idCounts)
+                                           const QHash<int, int>& idCounts,
+                                           int* matchedRowIndex) const
 {
-    if (!app.hidden) {
+    int matchIndex = -1;
+    if (!identity.uuid.isEmpty() && uuidCounts.value(identity.uuid) == 1) {
+        for (int i = 0; i < appList.size(); i++) {
+            const NvApp& app = appList.at(i);
+            if (!app.uuid.isEmpty() && app.uuid == identity.uuid) {
+                matchIndex = i;
+                break;
+            }
+        }
+    }
+
+    if (matchIndex < 0 && identity.lastId != 0 &&
+            idCounts.value(identity.lastId) == 1) {
+        for (int i = 0; i < appList.size(); i++) {
+            const NvApp& candidate = appList.at(i);
+            if (candidate.id != identity.lastId) {
+                continue;
+            }
+
+            bool compatible = false;
+            if (identity.uuid.isEmpty()) {
+                // A UUID-less exception follows a unique numeric ID even if
+                // the row later gains a UUID.
+                compatible = true;
+            }
+            else if (candidate.uuid.isEmpty()) {
+                // The selected UUID may be temporarily omitted from the live
+                // catalog, but only if it did not move to another row.
+                compatible = uuidCounts.value(identity.uuid) == 0;
+            }
+            // A different known UUID is a conflicting identity; an equal UUID
+            // would have matched above when unique.
+            if (compatible) {
+                matchIndex = i;
+            }
+            break;
+        }
+    }
+
+    if (matchIndex < 0) {
         return false;
     }
 
-    const bool uuidUnique = !app.uuid.isEmpty() && uuidCounts.value(app.uuid) == 1;
-    if (uuidUnique && m_KeptVisibleHiddenAppUuids.contains(app.uuid)) {
-        return true;
+    const NvApp& matched = appList.at(matchIndex);
+    identity.lastId = matched.id;
+    if (identity.uuid.isEmpty() && !matched.uuid.isEmpty() &&
+            uuidCounts.value(matched.uuid) == 1) {
+        identity.uuid = matched.uuid;
     }
-
-    // Fall back to numeric identity only when no unique UUID identifies this
-    // row, and only for an unambiguous numeric ID.
-    return !uuidUnique && idCounts.value(app.id) == 1 &&
-            m_KeptVisibleHiddenAppIds.contains(app.id);
+    if (matchedRowIndex != nullptr) {
+        *matchedRowIndex = matchIndex;
+    }
+    return true;
 }
 
 QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
@@ -228,15 +282,25 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
         idCounts[app.id]++;
     }
 
+    QVector<char> keptVisible(appList.size(), 0);
+    for (KeptVisibleHiddenApp& identity : m_KeptVisibleHiddenApps) {
+        int matchedIndex = -1;
+        if (matchKeptVisibleHiddenApp(identity, appList, uuidCounts, idCounts,
+                                      &matchedIndex) &&
+                appList.at(matchedIndex).hidden) {
+            keptVisible[matchedIndex] = 1;
+        }
+    }
+
     QVector<NvApp> visibleApps;
 
-    for (const NvApp& app : appList) {
+    for (int i = 0; i < appList.size(); i++) {
+        const NvApp& app = appList.at(i);
         // Keep a hidden app visible only when the user just hid it in the
         // current grid. This allows them to easily uncheck the "Hide App"
         // checkbox if they checked it by mistake, without keeping rows that a
         // restored catalog marks hidden.
-        if (m_ShowHiddenGames || !app.hidden ||
-                isAppKeptVisibleWhileHidden(app, uuidCounts, idCounts)) {
+        if (m_ShowHiddenGames || !app.hidden || keptVisible.at(i)) {
             visibleApps.append(app);
         }
     }
@@ -264,76 +328,188 @@ void AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     // refresh restores the row. Explicit unhide clears the exception in
     // setAppHidden().
     if (appListComplete) {
-        QSet<QString> keptHiddenUuids;
-        QSet<int> keptHiddenIds;
-        for (const NvApp& app : newList) {
-            if (!app.hidden) {
-                continue;
-            }
-
-            const bool uuidUnique = !app.uuid.isEmpty() &&
-                    uuidCounts.value(app.uuid) == 1;
-            if (uuidUnique && m_KeptVisibleHiddenAppUuids.contains(app.uuid)) {
-                keptHiddenUuids.insert(app.uuid);
-            }
-            else if (!uuidUnique && idCounts.value(app.id) == 1 &&
-                     m_KeptVisibleHiddenAppIds.contains(app.id)) {
-                keptHiddenIds.insert(app.id);
+        QVector<KeptVisibleHiddenApp> keptExceptions;
+        for (KeptVisibleHiddenApp identity : m_KeptVisibleHiddenApps) {
+            int matchedIndex = -1;
+            if (matchKeptVisibleHiddenApp(identity, newList, uuidCounts, idCounts,
+                                          &matchedIndex) &&
+                    newList.at(matchedIndex).hidden) {
+                keptExceptions.append(identity);
             }
         }
-        m_KeptVisibleHiddenAppUuids = keptHiddenUuids;
-        m_KeptVisibleHiddenAppIds = keptHiddenIds;
+        m_KeptVisibleHiddenApps = keptExceptions;
     }
 
     QVector<NvApp> newVisibleList = getVisibleApps(newList);
 
-    // Process removals and updates first
-    for (int i = 0; i < m_VisibleApps.count(); i++) {
-        const NvApp& existingApp = m_VisibleApps.at(i);
+    const int oldCount = m_VisibleApps.size();
+    const int newCount = newVisibleList.size();
+    QVector<int> oldToNew(oldCount, -1);
+    QVector<int> newToOld(newCount, -1);
 
-        bool found = false;
-        for (const NvApp& newApp : newVisibleList) {
-            if (existingApp.id == newApp.id) {
-                // If the data changed, update it in our list
-                if (existingApp != newApp) {
-                    m_VisibleApps.replace(i, newApp);
-                    emit dataChanged(createIndex(i, 0), createIndex(i, 0));
-                }
-
-                found = true;
-                break;
-            }
+    QHash<QString, int> oldUuidCounts;
+    QHash<QString, int> newUuidCounts;
+    for (const NvApp& app : m_VisibleApps) {
+        if (!app.uuid.isEmpty()) {
+            oldUuidCounts[app.uuid]++;
         }
-
-        if (!found) {
-            beginRemoveRows(QModelIndex(), i, i);
-            m_VisibleApps.removeAt(i);
-            endRemoveRows();
-            i--;
+    }
+    for (const NvApp& app : newVisibleList) {
+        if (!app.uuid.isEmpty()) {
+            newUuidCounts[app.uuid]++;
         }
     }
 
-    // Process additions now
-    for (const NvApp& newApp : newVisibleList) {
-        int insertionIndex = m_VisibleApps.size();
-        bool found = false;
+    auto uuidsCompatible = [&](const NvApp& oldApp, const NvApp& newApp) {
+        if (!oldApp.uuid.isEmpty() && !newApp.uuid.isEmpty()) {
+            return oldApp.uuid == newApp.uuid;
+        }
+        if (!oldApp.uuid.isEmpty()) {
+            // A missing UUID is only the same identity if that UUID did not
+            // move to another new row.
+            return newUuidCounts.value(oldApp.uuid) == 0;
+        }
+        return true;
+    };
+    auto matchRows = [&](int oldIndex, int newIndex) {
+        oldToNew[oldIndex] = newIndex;
+        newToOld[newIndex] = oldIndex;
+    };
 
-        for (int i = 0; i < m_VisibleApps.count(); i++) {
-            const NvApp& existingApp = m_VisibleApps.at(i);
-
-            if (existingApp.id == newApp.id) {
-                found = true;
-                break;
-            }
-            else if (existingApp.name.toLower() > newApp.name.toLower()) {
-                insertionIndex = i;
+    // Match unique UUIDs first so duplicate numeric IDs (Apollo) and apps
+    // whose numeric ID moved keep their own rows.
+    for (int i = 0; i < oldCount; i++) {
+        const QString& uuid = m_VisibleApps.at(i).uuid;
+        if (uuid.isEmpty() || oldUuidCounts.value(uuid) != 1 ||
+                newUuidCounts.value(uuid) != 1) {
+            continue;
+        }
+        for (int j = 0; j < newCount; j++) {
+            if (newToOld[j] < 0 && newVisibleList.at(j).uuid == uuid) {
+                matchRows(i, j);
                 break;
             }
         }
+    }
 
-        if (!found) {
-            beginInsertRows(QModelIndex(), insertionIndex, insertionIndex);
-            m_VisibleApps.insert(insertionIndex, newApp);
+    // Match remaining rows by unique numeric ID when UUIDs do not conflict.
+    {
+        QHash<int, int> remainingOldIds;
+        QHash<int, int> remainingNewIds;
+        for (int i = 0; i < oldCount; i++) {
+            if (oldToNew[i] < 0) {
+                remainingOldIds[m_VisibleApps.at(i).id]++;
+            }
+        }
+        for (int j = 0; j < newCount; j++) {
+            if (newToOld[j] < 0) {
+                remainingNewIds[newVisibleList.at(j).id]++;
+            }
+        }
+        for (int i = 0; i < oldCount; i++) {
+            if (oldToNew[i] >= 0) {
+                continue;
+            }
+            const NvApp& oldApp = m_VisibleApps.at(i);
+            if (oldApp.id == 0 || remainingOldIds.value(oldApp.id) != 1 ||
+                    remainingNewIds.value(oldApp.id) != 1) {
+                continue;
+            }
+            for (int j = 0; j < newCount; j++) {
+                if (newToOld[j] >= 0 ||
+                        newVisibleList.at(j).id != oldApp.id) {
+                    continue;
+                }
+                if (uuidsCompatible(oldApp, newVisibleList.at(j))) {
+                    matchRows(i, j);
+                }
+                break;
+            }
+        }
+    }
+
+    // Preserve distinct duplicate-ID rows by matching remaining same-name
+    // entries, then same-ID entries, requiring compatible UUID identity.
+    for (int i = 0; i < oldCount; i++) {
+        if (oldToNew[i] >= 0) {
+            continue;
+        }
+        const NvApp& oldApp = m_VisibleApps.at(i);
+        for (int j = 0; j < newCount; j++) {
+            if (newToOld[j] >= 0) {
+                continue;
+            }
+            const NvApp& newApp = newVisibleList.at(j);
+            if (oldApp.id == newApp.id && oldApp.name == newApp.name &&
+                    uuidsCompatible(oldApp, newApp)) {
+                matchRows(i, j);
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < oldCount; i++) {
+        if (oldToNew[i] >= 0) {
+            continue;
+        }
+        const NvApp& oldApp = m_VisibleApps.at(i);
+        for (int j = 0; j < newCount; j++) {
+            if (newToOld[j] >= 0) {
+                continue;
+            }
+            const NvApp& newApp = newVisibleList.at(j);
+            if (oldApp.id == newApp.id && uuidsCompatible(oldApp, newApp)) {
+                matchRows(i, j);
+                break;
+            }
+        }
+    }
+
+    // Process removals first (backwards to keep indices valid)
+    for (int i = oldCount - 1; i >= 0; i--) {
+        if (oldToNew[i] < 0) {
+            beginRemoveRows(QModelIndex(), i, i);
+            m_VisibleApps.removeAt(i);
+            endRemoveRows();
+        }
+    }
+
+    // Update surviving matched rows in place
+    int modelIndex = 0;
+    for (int i = 0; i < oldCount; i++) {
+        if (oldToNew[i] < 0) {
+            continue;
+        }
+        const NvApp& newApp = newVisibleList.at(oldToNew[i]);
+        if (m_VisibleApps.at(modelIndex) != newApp) {
+            m_VisibleApps.replace(modelIndex, newApp);
+            emit dataChanged(createIndex(modelIndex, 0), createIndex(modelIndex, 0));
+        }
+        modelIndex++;
+    }
+
+    // Reorder matched rows and insert additions so the model exactly matches
+    // the authoritative visible list ordering.
+    for (int pos = 0; pos < newCount; pos++) {
+        if (pos < m_VisibleApps.size() && m_VisibleApps.at(pos) == newVisibleList.at(pos)) {
+            continue;
+        }
+        int found = -1;
+        for (int k = pos; k < m_VisibleApps.size(); k++) {
+            if (m_VisibleApps.at(k) == newVisibleList.at(pos)) {
+                found = k;
+                break;
+            }
+        }
+        if (found >= 0) {
+            beginMoveRows(QModelIndex(), found, found, QModelIndex(), pos);
+            NvApp moved = m_VisibleApps.at(found);
+            m_VisibleApps.removeAt(found);
+            m_VisibleApps.insert(pos, moved);
+            endMoveRows();
+        }
+        else {
+            beginInsertRows(QModelIndex(), pos, pos);
+            m_VisibleApps.insert(pos, newVisibleList.at(pos));
             endInsertRows();
         }
     }
@@ -388,26 +564,61 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
             }
 
             // Prefer a unique UUID so the row follows the same app if a later
-            // complete catalog changes its numeric ID. Only rows without a
-            // unique UUID fall back to the numeric ID.
-            if (!effectiveUuid.isEmpty() && uuidCount <= 1) {
-                m_KeptVisibleHiddenAppUuids.insert(effectiveUuid);
-                m_KeptVisibleHiddenAppIds.remove(effectiveId);
-                m_KeptVisibleHiddenAppIds.remove(selectedId);
+            // complete catalog changes its numeric ID. Keep the last numeric
+            // ID as a fallback for a temporarily UUID-less catalog row, but
+            // drop the UUID when it is ambiguous in the live catalog.
+            QString keptUuid = effectiveUuid;
+            if (!keptUuid.isEmpty() && uuidCount > 1) {
+                keptUuid.clear();
             }
-            else {
-                m_KeptVisibleHiddenAppIds.insert(effectiveId);
+
+            for (int i = m_KeptVisibleHiddenApps.size() - 1; i >= 0; i--) {
+                const KeptVisibleHiddenApp& identity = m_KeptVisibleHiddenApps.at(i);
+                bool matches = false;
+                if (!keptUuid.isEmpty() && !identity.uuid.isEmpty() &&
+                        identity.uuid == keptUuid) {
+                    matches = true;
+                }
+                if (!selectedUuid.isEmpty() && !identity.uuid.isEmpty() &&
+                        identity.uuid == selectedUuid) {
+                    matches = true;
+                }
+                if (!matches && identity.lastId != 0 &&
+                        (identity.lastId == effectiveId || identity.lastId == selectedId)) {
+                    matches = identity.uuid.isEmpty() || keptUuid.isEmpty() ||
+                            identity.uuid == keptUuid || identity.uuid == selectedUuid;
+                }
+                if (matches) {
+                    m_KeptVisibleHiddenApps.removeAt(i);
+                }
             }
+
+            KeptVisibleHiddenApp identity;
+            identity.uuid = keptUuid;
+            identity.lastId = effectiveId;
+            m_KeptVisibleHiddenApps.append(identity);
         }
         else {
-            if (!effectiveUuid.isEmpty()) {
-                m_KeptVisibleHiddenAppUuids.remove(effectiveUuid);
+            for (int i = m_KeptVisibleHiddenApps.size() - 1; i >= 0; i--) {
+                const KeptVisibleHiddenApp& identity = m_KeptVisibleHiddenApps.at(i);
+                bool matches = false;
+                if (!effectiveUuid.isEmpty() && !identity.uuid.isEmpty() &&
+                        identity.uuid == effectiveUuid) {
+                    matches = true;
+                }
+                if (!selectedUuid.isEmpty() && !identity.uuid.isEmpty() &&
+                        identity.uuid == selectedUuid) {
+                    matches = true;
+                }
+                if (!matches && identity.lastId != 0 &&
+                        (identity.lastId == effectiveId || identity.lastId == selectedId)) {
+                    matches = identity.uuid.isEmpty() || effectiveUuid.isEmpty() ||
+                            identity.uuid == effectiveUuid || identity.uuid == selectedUuid;
+                }
+                if (matches) {
+                    m_KeptVisibleHiddenApps.removeAt(i);
+                }
             }
-            if (!selectedUuid.isEmpty()) {
-                m_KeptVisibleHiddenAppUuids.remove(selectedUuid);
-            }
-            m_KeptVisibleHiddenAppIds.remove(effectiveId);
-            m_KeptVisibleHiddenAppIds.remove(selectedId);
         }
 
         if (liveAppPresent) {

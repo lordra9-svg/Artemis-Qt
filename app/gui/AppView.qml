@@ -209,6 +209,12 @@ CenteredGridView {
 
         function launchOrResumeSelectedApp(quitExistingApp)
         {
+            if (!appModel.isAppListComplete()) {
+                preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                preferenceRejectedDialog.open()
+                return
+            }
+
             var runningId = appModel.getRunningAppId()
             if (runningId !== 0 && runningId !== model.appid) {
                 if (quitExistingApp) {
@@ -222,10 +228,17 @@ CenteredGridView {
                 return
             }
 
+            var session = appModel.createSessionForApp(index)
+            if (!session) {
+                preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                preferenceRejectedDialog.open()
+                return
+            }
+
             var component = Qt.createComponent("StreamSegue.qml")
             var segue = component.createObject(stackView, {
                                                    "appName": model.name,
-                                                   "session": appModel.createSessionForApp(index),
+                                                   "session": session,
                                                    "isResume": runningId === model.appid
                                                })
             stackView.push(segue)
@@ -379,8 +392,14 @@ CenteredGridView {
             if (segueToStream) {
                 // Store the session and app name if we're going to stream after
                 // successfully quitting the old app.
+                var nextSession = appModel.createSessionForApp(nextAppIndex)
+                if (!nextSession) {
+                    preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the app list could not be verified. Please try again later.").arg(nextAppName)
+                    preferenceRejectedDialog.open()
+                    return
+                }
                 params.nextAppName = nextAppName
-                params.nextSession = appModel.createSessionForApp(nextAppIndex)
+                params.nextSession = nextSession
             }
             else {
                 params.nextAppName = null
