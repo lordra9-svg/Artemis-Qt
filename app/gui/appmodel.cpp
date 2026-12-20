@@ -86,12 +86,15 @@ void AppModel::initialize(ComputerManager* computerManager, int computerIndex, b
 
     Q_ASSERT(computerIndex < m_ComputerManager->getComputers().count());
     m_Computer = m_ComputerManager->getComputers().at(computerIndex);
-    m_CurrentGameId = m_Computer->currentGameId;
     m_ShowHiddenGames = showHiddenGames;
 
     bool appListComplete = false;
-    QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete);
-    updateAppList(appList, appListComplete);
+    int runningAppId = 0;
+    QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete, &runningAppId);
+    m_CurrentGameId = runningAppId;
+    if (updateAppList(appList, appListComplete)) {
+        emit appListVerificationCompleted();
+    }
 }
 
 int AppModel::getRunningAppId()
@@ -125,13 +128,14 @@ QString AppModel::getRunningAppUuid()
     return QString();
 }
 
-Session* AppModel::createVerifiedSession(const NvApp& selectedApp)
+Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp)
 {
     // Authorize the launch against one locked backend snapshot rather than
     // the model's cached completeness flag, which may not have processed the
     // latest poller state yet.
     bool appListComplete = false;
-    const QVector<NvApp> liveApps = m_Computer->snapshotAppList(&appListComplete);
+    int runningAppId = 0;
+    const QVector<NvApp> liveApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId);
     if (!appListComplete) {
         qWarning() << "Refusing to create a session from an unverified app catalog";
         return nullptr;
@@ -146,6 +150,14 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp)
     const NvApp& liveApp = liveApps.at(resolution.index);
     if (liveApp != selectedApp) {
         qWarning() << "Refusing to create a session for changed app:" << selectedApp.id;
+        return nullptr;
+    }
+
+    // A launch-now session must not resume a different app that is still
+    // running on the host. Quit-then-launch validates the next app before the
+    // old app is quit and passes allowDifferentRunningApp.
+    if (!allowDifferentRunningApp && runningAppId != 0 && runningAppId != liveApp.id) {
+        qWarning() << "Refusing to create a session while another app is running:" << runningAppId;
         return nullptr;
     }
 
@@ -184,7 +196,9 @@ Session* AppModel::createSessionForAppIdentity(int appId, QString appUuid, QStri
         return nullptr;
     }
 
-    return createVerifiedSession(row);
+    // This is the quit-then-launch path: the old app is validated and quit by
+    // QuitSegue after this next session has been constructed.
+    return createVerifiedSession(row, true);
 }
 
 bool AppModel::isRunningAppIdentity(int appId, QString appUuid, QString appName) const
@@ -403,7 +417,7 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
     return visibleApps;
 }
 
-void AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
+bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
 {
     const bool wasAppListComplete = m_AllAppsComplete;
     m_AllApps = newList;
@@ -612,9 +626,7 @@ void AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
 
     Q_ASSERT(newVisibleList == m_VisibleApps);
 
-    if (!wasAppListComplete && appListComplete) {
-        emit appListVerificationCompleted();
-    }
+    return !wasAppListComplete && appListComplete;
 }
 
 bool AppModel::setAppHidden(int appIndex, bool hidden)
@@ -810,17 +822,20 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // is required because the new game may now be running, so
     // we can't check that first.
     bool appListComplete = false;
-    QVector<NvApp> appList = computer->snapshotAppList(&appListComplete);
+    int runningAppId = 0;
+    QVector<NvApp> appList = computer->snapshotAppList(&appListComplete, &runningAppId);
+    bool appListVerificationCompleted = false;
     if (appList != m_AllApps ||
             appListComplete != m_AllAppsComplete) {
-        updateAppList(appList, appListComplete);
+        appListVerificationCompleted = updateAppList(appList, appListComplete);
     }
 
-    // Finally, process changes to the active app
-    if (computer->currentGameId != m_CurrentGameId) {
+    // Process changes to the active app before notifying the view that the
+    // catalog is now verifiable, so Direct Launch observes the new running app.
+    if (runningAppId != m_CurrentGameId) {
         // First, invalidate the running state of newly running game
         for (int i = 0; i < m_VisibleApps.count(); i++) {
-            if (m_VisibleApps[i].id == computer->currentGameId) {
+            if (m_VisibleApps[i].id == runningAppId) {
                 emit dataChanged(createIndex(i, 0),
                                  createIndex(i, 0),
                                  QVector<int>() << RunningRole);
@@ -841,7 +856,11 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
         }
 
         // Now update our internal state
-        m_CurrentGameId = m_Computer->currentGameId;
+        m_CurrentGameId = runningAppId;
+    }
+
+    if (appListVerificationCompleted) {
+        emit appListVerificationCompleted();
     }
 }
 

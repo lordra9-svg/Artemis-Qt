@@ -633,6 +633,18 @@ QVector<NvApp> NvComputer::snapshotAppList(bool* complete) const
     return appList;
 }
 
+QVector<NvApp> NvComputer::snapshotAppList(bool* complete, int* runningAppId) const
+{
+    QReadLocker readLocker(&lock);
+    if (complete != nullptr) {
+        *complete = appListComplete;
+    }
+    if (runningAppId != nullptr) {
+        *runningAppId = currentGameId;
+    }
+    return appList;
+}
+
 void NvComputer::sortAppList()
 {
     std::stable_sort(appList.begin(), appList.end(), [](const NvApp& app1, const NvApp& app2) {

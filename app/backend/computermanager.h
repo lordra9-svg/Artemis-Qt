@@ -241,6 +241,10 @@ public:
 
     QVector<NvComputer*> getComputers();
 
+    // Returns whether the app catalog is admissible for launch authorization
+    // on a host with the given Apollo version. Empty catalogs are rejected.
+    static bool isAppListAdmissible(const QVector<NvApp>& appList, const QString& apolloVersion);
+
     // computer is deleted inside this call
     void deleteHost(NvComputer* computer);
 

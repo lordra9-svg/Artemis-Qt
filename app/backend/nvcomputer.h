@@ -82,6 +82,11 @@ public:
     QVector<NvApp>
     snapshotAppList(bool* complete) const;
 
+    // Returns the app catalog, completeness flag, and running app ID from one
+    // consistent lock acquisition.
+    QVector<NvApp>
+    snapshotAppList(bool* complete, int* runningAppId) const;
+
     bool
     setRetainedDirectLaunchPreference(int appId, const QString& appUuid, bool directLaunch, bool liveAppPresent);
 

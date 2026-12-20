@@ -55,11 +55,17 @@ public:
         Session* session;
         NvApp app;
 
+        if (m_FetchInFlight && event.type == Event::ComputerUpdated) {
+            // A nested event loop from getAppList() must not re-enter the
+            // catalog selection attempt.
+            return;
+        }
+
         switch (event.type) {
         // Occurs when CliStartStreamSegue becomes visible and the UI calls launcher's execute()
         case Event::Executed:
             if (m_State == StateInit) {
-                m_State = StateSeekComputer;
+                setState(StateSeekComputer);
                 m_ComputerManager = event.computerManager;
 
                 m_ComputerSeeker = new ComputerSeeker(m_ComputerManager, m_ComputerName, q);
@@ -81,12 +87,12 @@ public:
         case Event::ComputerFound:
             if (m_State == StateSeekComputer) {
                 if (event.computer->pairState == NvComputer::PS_PAIRED) {
-                    m_State = StateSeekApp;
+                    setState(StateSeekApp);
                     m_Computer = event.computer;
                     m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
                     emit q->searchingApp();
                 } else {
-                    m_State = StateFailure;
+                    setState(StateFailure);
                     QString msg = QObject::tr("Computer %1 has not been paired. "
                                               "Please open Moonlight to pair before streaming.")
                             .arg(event.computer->name);
@@ -97,37 +103,66 @@ public:
         // Occurs when a computer is updated
         case Event::ComputerUpdated:
             if (m_State == StateSeekApp) {
+                if (m_FetchInFlight) {
+                    return;
+                }
+
                 bool appListComplete = false;
                 QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete);
                 bool explicitlyFetched = false;
+
+                if (appListComplete && !appList.isEmpty() &&
+                        !ComputerManager::isAppListAdmissible(appList, m_Computer->apolloVersion)) {
+                    setState(StateFailure);
+                    m_TimeoutTimer->stop();
+                    emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC"));
+                    return;
+                }
+
                 if (!appListComplete) {
                     // Cached rows are display-only once ComputerManager has
                     // revoked catalog authority. ComputerSeeker stops async
                     // polling after discovery, so explicitly fetch an
                     // authoritative catalog instead of matching stale rows.
+                    const quint64 attemptGeneration = m_StateGeneration;
+                    QString fetchError;
+                    bool fetchedComplete = false;
+                    m_FetchInFlight = true;
                     try {
                         NvHTTP http{m_Computer};
-                        bool fetchedComplete = false;
                         appList = http.getAppList(&fetchedComplete);
-                        if (!fetchedComplete || appList.isEmpty()) {
-                            m_State = StateFailure;
-                            m_TimeoutTimer->stop();
-                            emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC"));
-                            return;
-                        }
-                        explicitlyFetched = true;
                     } catch (const std::exception& e) {
-                        m_State = StateFailure;
-                        m_TimeoutTimer->stop();
-                        emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC: %1")
-                                       .arg(QString::fromUtf8(e.what())));
+                        fetchError = QString::fromUtf8(e.what());
+                    }
+                    m_FetchInFlight = false;
+
+                    if (!isAttemptCurrent(attemptGeneration)) {
+                        // Timeout or another state transition superseded this
+                        // attempt while getAppList() had a nested event loop.
                         return;
                     }
+
+                    if (!fetchError.isEmpty()) {
+                        setState(StateFailure);
+                        m_TimeoutTimer->stop();
+                        emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC: %1")
+                                       .arg(fetchError));
+                        return;
+                    }
+
+                    if (!fetchedComplete ||
+                            !ComputerManager::isAppListAdmissible(appList, m_Computer->apolloVersion)) {
+                        setState(StateFailure);
+                        m_TimeoutTimer->stop();
+                        emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC"));
+                        return;
+                    }
+                    explicitlyFetched = true;
                 }
 
                 int index = getAppIndex(appList);
                 if (index < 0 && explicitlyFetched) {
-                    m_State = StateFailure;
+                    setState(StateFailure);
                     m_TimeoutTimer->stop();
                     emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
                     return;
@@ -136,7 +171,7 @@ public:
                     app = appList[index];
                     m_TimeoutTimer->stop();
                     if (isNotStreaming() || isStreamingApp(app)) {
-                        m_State = StateStartSession;
+                        setState(StateStartSession);
                         session = new Session(m_Computer, app, m_Preferences);
                         emit q->sessionCreated(app.name, session);
                     } else {
@@ -157,22 +192,35 @@ public:
         // quit.
         case Event::AppQuitCompleted:
             if (m_State == StateSeekApp && !event.errorMessage.isEmpty()) {
-                m_State = StateFailure;
+                setState(StateFailure);
                 emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
             }
             break;
         // Occurs when computer or app search timed out
         case Event::Timedout:
             if (m_State == StateSeekComputer) {
-                m_State = StateFailure;
+                setState(StateFailure);
                 emit q->failed(QObject::tr("Failed to connect to %1").arg(m_ComputerName));
             }
             if (m_State == StateSeekApp) {
-                m_State = StateFailure;
+                setState(StateFailure);
                 emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
             }
             break;
         }
+    }
+
+    void setState(State state)
+    {
+        if (m_State != state) {
+            m_State = state;
+            ++m_StateGeneration;
+        }
+    }
+
+    bool isAttemptCurrent(quint64 generation) const
+    {
+        return m_State == StateSeekApp && m_StateGeneration == generation;
     }
 
     int getAppIndex(const QVector<NvApp>& appList) const
@@ -213,6 +261,8 @@ public:
     ComputerSeeker *m_ComputerSeeker;
     NvComputer *m_Computer;
     State m_State;
+    quint64 m_StateGeneration = 0;
+    bool m_FetchInFlight = false;
     QTimer *m_TimeoutTimer;
 };
 

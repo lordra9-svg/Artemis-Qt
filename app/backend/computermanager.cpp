@@ -155,7 +155,7 @@ private:
             // target cannot remain authorized for Direct Launch.
             return markCatalogIncomplete();
         }
-        if (hasDuplicateNonzeroAppIds(appList) && m_Computer->apolloVersion.isEmpty()) {
+        if (!ComputerManager::isAppListAdmissible(appList, m_Computer->apolloVersion)) {
             qWarning() << "Rejecting app list with duplicate app IDs for non-Apollo host" << m_Computer->name;
             return markCatalogIncomplete();
         }
@@ -567,6 +567,14 @@ QVector<NvComputer*> ComputerManager::getComputers()
         return host1->name.toLower() < host2->name.toLower();
     });
     return hosts;
+}
+
+bool ComputerManager::isAppListAdmissible(const QVector<NvApp>& appList, const QString& apolloVersion)
+{
+    if (appList.isEmpty()) {
+        return false;
+    }
+    return !apolloVersion.isEmpty() || !hasDuplicateNonzeroAppIds(appList);
 }
 
 class DeferredHostDeletionTask : public QRunnable

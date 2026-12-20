@@ -74,9 +74,9 @@ private:
         int lastId = 0;
     };
 
-    void updateAppList(QVector<NvApp> newList, bool appListComplete);
+    bool updateAppList(QVector<NvApp> newList, bool appListComplete);
 
-    Session* createVerifiedSession(const NvApp& selectedApp);
+    Session* createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp = false);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 
