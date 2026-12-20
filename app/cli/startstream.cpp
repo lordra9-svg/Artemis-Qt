@@ -160,12 +160,23 @@ public:
                     explicitlyFetched = true;
                 }
 
-                int index = getAppIndex(appList);
-                if (index < 0 && explicitlyFetched) {
-                    setState(StateFailure);
-                    m_TimeoutTimer->stop();
-                    emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
-                    return;
+                int index;
+                if (m_HasSelectedApp) {
+                    index = getAppIndexByIdentity(appList, m_SelectedApp);
+                    if (index < 0) {
+                        setState(StateFailure);
+                        m_TimeoutTimer->stop();
+                        emit q->failed(QObject::tr("Failed to find application %1").arg(m_SelectedApp.name));
+                        return;
+                    }
+                } else {
+                    index = getAppIndex(appList);
+                    if (index < 0 && explicitlyFetched) {
+                        setState(StateFailure);
+                        m_TimeoutTimer->stop();
+                        emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
+                        return;
+                    }
                 }
                 if (index >= 0 && !ComputerManager::isAppUniquelyAddressable(appList, index)) {
                     setState(StateFailure);
@@ -175,6 +186,10 @@ public:
                 }
                 if (-1 != index) {
                     app = appList[index];
+                    if (!m_HasSelectedApp) {
+                        m_SelectedApp = app;
+                        m_HasSelectedApp = true;
+                    }
                     m_TimeoutTimer->stop();
                     if (isNotStreaming() || isStreamingApp(app)) {
                         setState(StateStartSession);
@@ -239,6 +254,21 @@ public:
         return -1;
     }
 
+    int getAppIndexByIdentity(const QVector<NvApp>& appList, const NvApp& selected) const
+    {
+        int matchIndex = -1;
+        int matches = 0;
+        for (int i = 0; i < appList.length(); i++) {
+            const NvApp& app = appList[i];
+            if (app.id == selected.id && app.uuid == selected.uuid &&
+                    app.name == selected.name) {
+                matchIndex = i;
+                matches++;
+            }
+        }
+        return matches == 1 ? matchIndex : -1;
+    }
+
     bool isNotStreaming() const
     {
         return m_Computer->currentGameId == 0;
@@ -269,6 +299,8 @@ public:
     State m_State;
     quint64 m_StateGeneration = 0;
     bool m_FetchInFlight = false;
+    NvApp m_SelectedApp;
+    bool m_HasSelectedApp = false;
     QTimer *m_TimeoutTimer;
 };
 

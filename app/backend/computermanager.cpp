@@ -1394,18 +1394,33 @@ private:
         NvHTTP http(m_Computer);
 
         try {
-            if (m_Computer->currentGameId != 0) {
+            int quitTargetAppId;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                quitTargetAppId = m_Computer->currentGameId;
+            }
+            if (quitTargetAppId != 0) {
                 http.quitApp();
             }
 
             // quitApp() verified that the host is no longer running the old
-            // app. Publish that to the cached state so completion does not
-            // depend on a later poller cycle.
+            // app. Only clear the cached running ID if no newer poller state
+            // installed a different app while we were waiting.
+            bool publishCompletion = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
-                m_Computer->currentGameId = 0;
+                if (m_Computer->currentGameId == quitTargetAppId) {
+                    m_Computer->currentGameId = 0;
+                    publishCompletion = true;
+                } else if (m_Computer->currentGameId != 0) {
+                    // A successor app is already running; let that state
+                    // stand and disarm this stale quit's pending flag.
+                    m_Computer->pendingQuit = false;
+                }
             }
-            emit quitAppSucceeded();
+            if (publishCompletion) {
+                emit quitAppSucceeded();
+            }
         } catch (const GfeHttpResponseException& e) {
             {
                 QWriteLocker lock(&m_Computer->lock);
