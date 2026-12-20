@@ -24,6 +24,11 @@
 #define SER_IPV6ADDR "ipv6address"
 #define SER_IPV6PORT "ipv6port"
 #define SER_APPLIST "apps"
+// Retained preferences live outside the app catalog so ambiguous or absent
+// live rows cannot erase them. Releases predating this key ignore the array
+// and can drop retained-only choices on their next host save; that rollback
+// data-loss limitation is accepted because mirroring them into SER_APPLIST
+// would reintroduce wrong-app identity matches.
 #define SER_APPPREFS "appprefs"
 #define SER_SRVCERT "srvcert"
 #define SER_CUSTOMNAME "customname"
@@ -428,6 +433,9 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
     }
 
     {
+        // Older releases ignore SER_APPPREFS, so downgrading and saving this
+        // host can lose retained-only preferences. There is no safe legacy
+        // mirror because SER_APPLIST is the live catalog identity source.
         QVector<NvApp> persistedPreferences = retainedAppPreferences;
         syncRetainedAppPreferences(persistedPreferences, appList);
         settings.remove(SER_APPPREFS);

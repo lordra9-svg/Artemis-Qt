@@ -329,6 +329,11 @@ NvHTTP::getDisplayModeList(QString serverInfo)
     QString fieldName;
     QString fieldText;
     int fieldDepth = -1;
+    auto isModeField = [](const QString& field) {
+        return field == QString("Width") ||
+               field == QString("Height") ||
+               field == QString("RefreshRate");
+    };
     auto isValidMode = [](const NvDisplayMode& mode) {
         return mode.width > 0 && mode.height > 0 && mode.refreshRate >= 0;
     };
@@ -341,8 +346,8 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                 throw std::runtime_error("Invalid display mode XML");
             }
             ++depth;
-            auto name = xmlReader.name();
-            if (name == QString("DisplayMode")) {
+            const QString elementName = xmlReader.name().toString();
+            if (elementName == QString("DisplayMode")) {
                 if (currentModeDepth >= 0) {
                     qWarning() << "Invalid display mode XML";
                     throw std::runtime_error("Invalid display mode XML");
@@ -354,18 +359,17 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                 fieldText.clear();
                 fieldDepth = -1;
             }
-            else if (currentModeDepth >= 0 &&
-                     depth == currentModeDepth + 1 &&
-                     (name == QString("Width") ||
-                      name == QString("Height") ||
-                      name == QString("RefreshRate"))) {
-                const QString modeField = name.toString();
-                if (seenModeFields.contains(modeField)) {
-                    qWarning() << "Duplicate display mode field in XML:" << modeField;
+            else if (isModeField(elementName)) {
+                if (currentModeDepth < 0 || depth != currentModeDepth + 1) {
+                    qWarning() << "Unexpected display mode field depth in XML:" << elementName;
                     throw std::runtime_error("Invalid display mode XML");
                 }
-                seenModeFields.insert(modeField);
-                fieldName = modeField;
+                if (seenModeFields.contains(elementName)) {
+                    qWarning() << "Duplicate display mode field in XML:" << elementName;
+                    throw std::runtime_error("Invalid display mode XML");
+                }
+                seenModeFields.insert(elementName);
+                fieldName = elementName;
                 fieldText.clear();
                 fieldDepth = depth;
             }
@@ -433,6 +437,13 @@ NvHTTP::getAppList()
     QString fieldName;
     QString fieldText;
     int fieldDepth = -1;
+    auto isAppField = [](const QString& field) {
+        return field == QString("AppTitle") ||
+               field == QString("ID") ||
+               field == QString("UUID") ||
+               field == QString("IsHdrSupported") ||
+               field == QString("IsAppCollectorGame");
+    };
     while (!xmlReader.atEnd()) {
         const auto token = xmlReader.readNext();
         if (token == QXmlStreamReader::StartElement) {
@@ -441,8 +452,8 @@ NvHTTP::getAppList()
                 throw std::runtime_error("Invalid applist XML");
             }
             ++depth;
-            auto name = xmlReader.name();
-            if (name == QString("App")) {
+            const QString elementName = xmlReader.name().toString();
+            if (elementName == QString("App")) {
                 if (currentAppDepth >= 0) {
                     qWarning() << "Invalid applist XML";
                     throw std::runtime_error("Invalid applist XML");
@@ -454,20 +465,17 @@ NvHTTP::getAppList()
                 fieldText.clear();
                 fieldDepth = -1;
             }
-            else if (currentAppDepth >= 0 &&
-                     depth == currentAppDepth + 1 &&
-                     (name == QString("AppTitle") ||
-                      name == QString("ID") ||
-                      name == QString("UUID") ||
-                      name == QString("IsHdrSupported") ||
-                      name == QString("IsAppCollectorGame"))) {
-                const QString appField = name.toString();
-                if (seenAppFields.contains(appField)) {
-                    qWarning() << "Duplicate app field in applist XML:" << appField;
+            else if (isAppField(elementName)) {
+                if (currentAppDepth < 0 || depth != currentAppDepth + 1) {
+                    qWarning() << "Unexpected app field depth in applist XML:" << elementName;
                     throw std::runtime_error("Invalid applist XML");
                 }
-                seenAppFields.insert(appField);
-                fieldName = appField;
+                if (seenAppFields.contains(elementName)) {
+                    qWarning() << "Duplicate app field in applist XML:" << elementName;
+                    throw std::runtime_error("Invalid applist XML");
+                }
+                seenAppFields.insert(elementName);
+                fieldName = elementName;
                 fieldText.clear();
                 fieldDepth = depth;
             }

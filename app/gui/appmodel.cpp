@@ -1,5 +1,76 @@
 #include "appmodel.h"
 
+namespace {
+
+struct LiveAppResolution
+{
+    int index = -1;
+    bool conflict = false;
+};
+
+// Match a selected UI row to the current live catalog without letting a stale
+// numeric ID rebind to a different app. A unique known UUID wins (including
+// after a numeric ID change); otherwise a unique numeric ID is used only when
+// the selected row and live row do not carry conflicting known identities.
+LiveAppResolution resolveLiveAppForSelection(const NvApp& selected, const QVector<NvApp>& liveApps)
+{
+    LiveAppResolution resolution;
+
+    int uuidMatches = 0;
+    if (!selected.uuid.isEmpty()) {
+        int uuidMatchIndex = -1;
+        for (int i = 0; i < liveApps.size(); i++) {
+            const NvApp& app = liveApps.at(i);
+            if (!app.uuid.isEmpty() && app.uuid == selected.uuid) {
+                uuidMatches++;
+                uuidMatchIndex = i;
+            }
+        }
+        if (uuidMatches == 1) {
+            resolution.index = uuidMatchIndex;
+            return resolution;
+        }
+    }
+
+    int idMatches = 0;
+    int idMatchIndex = -1;
+    for (int i = 0; i < liveApps.size(); i++) {
+        if (liveApps.at(i).id == selected.id) {
+            idMatches++;
+            idMatchIndex = i;
+        }
+    }
+
+    if (idMatches == 1) {
+        const NvApp& candidate = liveApps.at(idMatchIndex);
+        if (selected.uuid.isEmpty()) {
+            if (candidate.uuid.isEmpty()) {
+                resolution.index = idMatchIndex;
+            }
+            else {
+                // A UUID-less stale row cannot claim a live row that now has
+                // a known UUID identity.
+                resolution.conflict = true;
+            }
+        }
+        else if (candidate.uuid.isEmpty() || candidate.uuid == selected.uuid) {
+            resolution.index = idMatchIndex;
+        }
+        else {
+            resolution.conflict = true;
+        }
+        return resolution;
+    }
+
+    // Ambiguous numeric IDs or duplicate selected UUIDs cannot be verified.
+    if (idMatches > 1 || (idMatches == 0 && uuidMatches > 1)) {
+        resolution.conflict = true;
+    }
+    return resolution;
+}
+
+} // namespace
+
 AppModel::AppModel(QObject *parent)
     : QAbstractListModel(parent)
 {
@@ -208,18 +279,20 @@ void AppModel::updateAppList(QVector<NvApp> newList)
 void AppModel::setAppHidden(int appIndex, bool hidden)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
-    int appId = m_VisibleApps.at(appIndex).id;
+    const NvApp selectedApp = m_VisibleApps.at(appIndex);
 
     {
         QWriteLocker lock(&m_Computer->lock);
 
-        for (NvApp& app : m_Computer->appList) {
-            if (app.id == appId) {
-                app.hidden = hidden;
-                app.hiddenEdited = true;
-                break;
-            }
+        const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_Computer->appList);
+        if (resolution.index < 0) {
+            qWarning() << "Refusing to update hidden state for unverified app selection:" << selectedApp.id;
+            return;
         }
+
+        NvApp& app = m_Computer->appList[resolution.index];
+        app.hidden = hidden;
+        app.hiddenEdited = true;
     }
 
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);
@@ -235,51 +308,25 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
     {
         QWriteLocker lock(&m_Computer->lock);
 
-        int liveIndex = -1;
-        if (!selectedUuid.isEmpty()) {
-            int matches = 0;
-            int matchIndex = -1;
-            for (int i = 0; i < m_Computer->appList.size(); i++) {
-                const NvApp& app = m_Computer->appList.at(i);
-                if (!app.uuid.isEmpty() && app.uuid == selectedUuid) {
-                    matches++;
-                    matchIndex = i;
-                }
-            }
-            if (matches == 1) {
-                liveIndex = matchIndex;
-            }
+        const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_Computer->appList);
+        if (resolution.index < 0 && (directLaunch || resolution.conflict)) {
+            // An opt-in must be backed by a verified current live row, and a
+            // conflicting or ambiguous selection must never rewrite state.
+            qWarning() << "Refusing to update direct launch for unverified app selection:" << selectedId;
+            return;
         }
 
-        if (liveIndex < 0) {
-            int matches = 0;
-            int matchIndex = -1;
-            for (int i = 0; i < m_Computer->appList.size(); i++) {
-                const NvApp& app = m_Computer->appList.at(i);
-                if (app.id != selectedId) {
-                    continue;
-                }
-                if (!selectedUuid.isEmpty() && !app.uuid.isEmpty() && app.uuid != selectedUuid) {
-                    continue;
-                }
-                matches++;
-                matchIndex = i;
-            }
-            if (matches == 1) {
-                liveIndex = matchIndex;
-            }
-        }
-
-        const bool liveAppPresent = liveIndex >= 0;
+        const bool liveAppPresent = resolution.index >= 0;
         int effectiveId = selectedId;
         QString effectiveUuid = selectedUuid;
         if (liveAppPresent) {
-            // Use the live row's authoritative binding for both the live and
-            // retained updates so a stale mirror row cannot write a different
-            // identity than the row being selected.
-            const NvApp& liveApp = m_Computer->appList.at(liveIndex);
+            const NvApp& liveApp = m_Computer->appList.at(resolution.index);
             effectiveId = liveApp.id;
-            effectiveUuid = liveApp.uuid;
+            // Preserve a known selected UUID if the live catalog omitted it;
+            // resolveLiveAppForSelection previously rejected conflicting ones.
+            if (!liveApp.uuid.isEmpty()) {
+                effectiveUuid = liveApp.uuid;
+            }
         }
 
         if (!m_Computer->setRetainedDirectLaunchPreference(effectiveId, effectiveUuid, directLaunch, liveAppPresent)) {
@@ -289,13 +336,13 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
         if (liveAppPresent) {
             if (directLaunch) {
                 for (int i = 0; i < m_Computer->appList.size(); i++) {
-                    m_Computer->appList[i].directLaunch = i == liveIndex;
+                    m_Computer->appList[i].directLaunch = i == resolution.index;
                 }
             }
             else {
-                m_Computer->appList[liveIndex].directLaunch = false;
+                m_Computer->appList[resolution.index].directLaunch = false;
             }
-            m_Computer->appList[liveIndex].directLaunchEdited = true;
+            m_Computer->appList[resolution.index].directLaunchEdited = true;
         }
         else {
             // A retained-only selection has no live row to arm, so ensure no
