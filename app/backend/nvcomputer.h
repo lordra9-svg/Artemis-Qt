@@ -27,7 +27,7 @@ class NvComputer
 private:
     void sortAppList();
 
-    bool updateAppList(QVector<NvApp> newAppList);
+    bool updateAppList(QVector<NvApp> newAppList, bool catalogComplete = true);
 
     bool pendingQuit;
 
@@ -130,4 +130,5 @@ public:
 private:
     uint16_t externalPort;
     QVector<NvApp> retainedAppPreferences;
+    bool appListComplete = true;
 };

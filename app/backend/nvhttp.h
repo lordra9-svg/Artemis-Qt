@@ -182,8 +182,10 @@ public:
              bool persistGameControllersOnDisconnect,
              QString& rtspSessionUrl);
 
+    // Sets *complete to false if any app record was skipped as incomplete;
+    // a filtered catalog is non-authoritative for preference identity.
     QVector<NvApp>
-    getAppList();
+    getAppList(bool* complete = nullptr);
 
     QImage
     getBoxArt(int appId);
@@ -197,9 +199,11 @@ public:
 
     // Server command methods are now handled through LiSendExecServerCmd in the moonlight-common-c library
 
+    // Sets *complete to false if any display mode record was skipped as
+    // incomplete.
     static
     QVector<NvDisplayMode>
-    getDisplayModeList(QString serverInfo);
+    getDisplayModeList(QString serverInfo, bool* complete = nullptr);
 
     QUrl m_BaseUrlHttp;
     QUrl m_BaseUrlHttps;

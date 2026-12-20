@@ -105,9 +105,10 @@ private:
         NvHTTP http(m_Computer);
 
         QVector<NvApp> appList;
+        bool appListComplete = true;
 
         try {
-            appList = http.getAppList();
+            appList = http.getAppList(&appListComplete);
             if (appList.isEmpty()) {
                 return false;
             }
@@ -120,7 +121,7 @@ private:
             qWarning() << "Rejecting app list with duplicate app IDs for non-Apollo host" << m_Computer->name;
             return false;
         }
-        changed = m_Computer->updateAppList(appList);
+        changed = m_Computer->updateAppList(appList, appListComplete);
         return true;
     }
 

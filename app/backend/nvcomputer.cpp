@@ -41,17 +41,23 @@ namespace {
 // - When UUID is absent/ambiguous, the host numeric app ID is the identity
 //   contract for retained preferences while that numeric ID stays present in
 //   observed catalogs.
-// - An observed catalog absence drops the numeric-ID binding (id = 0) while
-//   preserving the retained choice, so a later successor reusing the ID
-//   cannot inherit it. A matching UUID can still rebind the choice.
+// - An observed absence from a complete catalog drops the numeric-ID binding
+//   (id = 0) while preserving the retained choice, so a later successor
+//   reusing the ID cannot inherit it. A matching UUID can still rebind the
+//   choice.
+// - A catalog containing incomplete/dropped records is non-authoritative:
+//   valid siblings are kept, but preference transfer and absence detachment
+//   are restricted to safe unique UUID matches so a dropped row sharing a
+//   numeric ID can neither hand its choice to a different app nor lose a
+//   UUID-less binding that a later complete catalog will restore.
 // - Known UUIDs are preserved when catalogs omit UUIDs, and numeric-ID
 //   fallback is rejected when both sides carry different known UUIDs.
-// - Unavoidable limit: after an observed absence a preference without a UUID
-//   cannot be identified again, and a host that swaps apps on one numeric ID
-//   without an intervening absence or UUIDs cannot be distinguished from a
-//   rename by numeric fallback.
+// - Unavoidable limit: after an observed absence from a complete catalog a
+//   preference without a UUID cannot be identified again, and a host that
+//   swaps apps on one numeric ID without an intervening absence or UUIDs
+//   cannot be distinguished from a rename by numeric fallback.
 
-void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& apps)
+void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& apps, bool authoritative)
 {
     if (apps.isEmpty()) {
         return;
@@ -116,28 +122,32 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         }
     }
 
-    // UUID matches may have changed retained IDs; recompute before numeric fallback.
-    retainedIdCounts.clear();
-    for (const NvApp& pref : retained) {
-        retainedIdCounts[pref.id]++;
-    }
+    if (authoritative) {
+        // Numeric-ID fallback can bind to a different row when a catalog was
+        // filtered, so only complete catalogs may transfer by numeric ID.
+        // UUID matches may have changed retained IDs; recompute before numeric fallback.
+        retainedIdCounts.clear();
+        for (const NvApp& pref : retained) {
+            retainedIdCounts[pref.id]++;
+        }
 
-    for (int i = 0; i < apps.size(); i++) {
-        if (matchedApp[i]) {
-            continue;
-        }
-        const int id = apps[i].id;
-        if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
-            continue;
-        }
-        const QString& appUuid = apps[i].uuid;
-        for (int j = 0; j < retained.size(); j++) {
-            if (!matchedPref[j] && retained[j].id == id) {
-                if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
-                    continue;
+        for (int i = 0; i < apps.size(); i++) {
+            if (matchedApp[i]) {
+                continue;
+            }
+            const int id = apps[i].id;
+            if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
+                continue;
+            }
+            const QString& appUuid = apps[i].uuid;
+            for (int j = 0; j < retained.size(); j++) {
+                if (!matchedPref[j] && retained[j].id == id) {
+                    if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
+                        continue;
+                    }
+                    applyAppToPref(i, j);
+                    break;
                 }
-                applyAppToPref(i, j);
-                break;
             }
         }
     }
@@ -170,7 +180,9 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
             continue;
         }
         const bool uuidUnique = !app.uuid.isEmpty() && appUuidCounts.value(app.uuid) == 1;
-        const bool idUnique = appIdCounts.value(app.id) == 1;
+        // A numeric-only match is unsafe on a filtered catalog because a
+        // dropped record may share the numeric ID with this valid sibling.
+        const bool idUnique = authoritative && appIdCounts.value(app.id) == 1;
         if (!uuidUnique && !idUnique) {
             continue;
         }
@@ -196,7 +208,7 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
     }
 }
 
-void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps)
+void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps, bool authoritative)
 {
     if (retained.isEmpty() || apps.isEmpty()) {
         return;
@@ -240,43 +252,48 @@ void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps)
         }
     }
 
-    for (int i = 0; i < apps.size(); i++) {
-        if (matchedApp[i]) {
-            continue;
-        }
-        const int id = apps[i].id;
-        if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
-            continue;
-        }
-        const QString& appUuid = apps[i].uuid;
-        for (int j = 0; j < retained.size(); j++) {
-            if (!matchedPref[j] && retained[j].id == id) {
-                if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
-                    continue;
+    if (authoritative) {
+        // A filtered catalog may omit a record that shares a valid sibling's
+        // numeric ID, so skip numeric fallback and absence detachment entirely.
+        for (int i = 0; i < apps.size(); i++) {
+            if (matchedApp[i]) {
+                continue;
+            }
+            const int id = apps[i].id;
+            if (appIdCounts.value(id) != 1 || retainedIdCounts.value(id) != 1) {
+                continue;
+            }
+            const QString& appUuid = apps[i].uuid;
+            for (int j = 0; j < retained.size(); j++) {
+                if (!matchedPref[j] && retained[j].id == id) {
+                    if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
+                        continue;
+                    }
+                    apps[i].hidden = retained[j].hidden;
+                    apps[i].directLaunch = retained[j].directLaunch;
+                    matchedPref[j] = 1;
+                    matchedApp[i] = 1;
+                    break;
                 }
-                apps[i].hidden = retained[j].hidden;
-                apps[i].directLaunch = retained[j].directLaunch;
-                matchedPref[j] = 1;
-                matchedApp[i] = 1;
-                break;
             }
         }
-    }
 
-    // A retained preference with no observable identity in this non-empty
-    // catalog must not keep a numeric-ID fallback that could bind a later
-    // successor reusing that ID. Drop only the numeric binding; the
-    // preference survives and can still match by UUID if the app returns.
-    for (int j = 0; j < retained.size(); j++) {
-        if (matchedPref[j]) {
-            continue;
-        }
-        const NvApp& pref = retained[j];
-        const bool identityPresent = !pref.uuid.isEmpty()
-                ? appUuidCounts.value(pref.uuid) > 0
-                : appIdCounts.value(pref.id) > 0;
-        if (!identityPresent) {
-            retained[j].id = 0;
+        // A retained preference with no observable identity in this complete
+        // non-empty catalog must not keep a numeric-ID fallback that could
+        // bind a later successor reusing that ID. Drop only the numeric
+        // binding; the preference survives and can still match by UUID if
+        // the app returns.
+        for (int j = 0; j < retained.size(); j++) {
+            if (matchedPref[j]) {
+                continue;
+            }
+            const NvApp& pref = retained[j];
+            const bool identityPresent = !pref.uuid.isEmpty()
+                    ? appUuidCounts.value(pref.uuid) > 0
+                    : appIdCounts.value(pref.id) > 0;
+            if (!identityPresent) {
+                retained[j].id = 0;
+            }
         }
     }
 }
@@ -485,7 +502,7 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
         // host can lose retained-only preferences. There is no safe legacy
         // mirror because SER_APPLIST is the live catalog identity source.
         QVector<NvApp> persistedPreferences = retainedAppPreferences;
-        syncRetainedAppPreferences(persistedPreferences, appList);
+        syncRetainedAppPreferences(persistedPreferences, appList, appListComplete);
         settings.remove(SER_APPPREFS);
         if (!persistedPreferences.isEmpty()) {
             settings.beginWriteArray(SER_APPPREFS);
@@ -895,7 +912,7 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
     // append, and allow revoking a retained Hide choice even when the app is
     // absent from the live catalog.
     if (liveAppPresent) {
-        syncRetainedAppPreferences(retainedAppPreferences, appList);
+        syncRetainedAppPreferences(retainedAppPreferences, appList, appListComplete);
     }
 
     QHash<QString, int> retainedUuidCounts;
@@ -915,9 +932,10 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
         liveIdCounts[app.id]++;
     }
 
-    // Match a unique non-empty UUID first, then a unique numeric ID without
-    // conflicting known UUIDs, using the same uniqueness rules as
-    // applyRetainedAppPreferences() so an accepted target can be restored.
+    // Match a unique non-empty UUID first, then, only for a complete catalog,
+    // a unique numeric ID without conflicting known UUIDs, using the same
+    // uniqueness rules as applyRetainedAppPreferences() so an accepted target
+    // can be restored.
     auto resolveTargets = [&]() {
         auto singleTarget = [](int index) {
             QVector<int> result;
@@ -935,6 +953,12 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
                     }
                 }
             }
+        }
+
+        if (!appListComplete) {
+            // A filtered catalog cannot authoritatively resolve numeric IDs
+            // because a dropped record may share the ID with a valid sibling.
+            return QVector<int>();
         }
 
         const bool liveIdUnique = !liveAppPresent || liveIdCounts.value(appId) == 1;
@@ -985,7 +1009,7 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
         if (targetIndex < 0 && liveAppPresent) {
             // No retained entry exists yet for the newly hidden live app.
             const bool uuidUnique = !appUuid.isEmpty() && liveUuidCounts.value(appUuid) == 1;
-            const bool idUnique = liveIdCounts.value(appId) == 1;
+            const bool idUnique = appListComplete && liveIdCounts.value(appId) == 1;
             if (uuidUnique || idUnique) {
                 NvApp pref;
                 pref.id = appId;
@@ -1012,7 +1036,8 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
         // Prefer the unique UUID row so a live app sharing its numeric ID
         // with another row (for example an entry with no UUID) is still
         // identified. Fall back to a unique numeric ID without a conflicting
-        // known UUID only when the UUID cannot identify the row.
+        // known UUID only when the catalog is complete and the UUID cannot
+        // identify the row.
         int liveIndex = -1;
         if (!appUuid.isEmpty() && liveUuidCounts.value(appUuid) == 1) {
             for (int i = 0; i < appList.size(); i++) {
@@ -1023,7 +1048,7 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
                 }
             }
         }
-        else if (liveIdCounts.value(appId) == 1) {
+        else if (appListComplete && liveIdCounts.value(appId) == 1) {
             for (int i = 0; i < appList.size(); i++) {
                 const NvApp& app = appList[i];
                 if (app.id != appId) {
@@ -1045,7 +1070,7 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
             app.hiddenEdited = false;
             app.directLaunchEdited = false;
         }
-        applyRetainedAppPreferences(validationPreferences, validationApps);
+        applyRetainedAppPreferences(validationPreferences, validationApps, appListComplete);
         if (liveIndex < 0 || validationApps[liveIndex].hidden != hidden) {
             // Reject before mutating state if the accepted choice cannot be
             // restored on the next unchanged refresh, so ambiguous retained
@@ -1068,7 +1093,7 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
     // retained preference for an app that moved to a new ID cannot be matched
     // to the app that now occupies the old ID.
     if (liveAppPresent) {
-        syncRetainedAppPreferences(retainedAppPreferences, appList);
+        syncRetainedAppPreferences(retainedAppPreferences, appList, appListComplete);
     }
 
     QHash<QString, int> retainedUuidCounts;
@@ -1088,10 +1113,11 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
         liveIdCounts[app.id]++;
     }
 
-    // Prefer a unique non-empty UUID match; otherwise fall back only to a
-    // unique numeric ID match without conflicting known UUIDs. Uniqueness is
-    // checked against both sides like applyRetainedAppPreferences() so an
-    // accepted target can actually be restored on the next refresh.
+    // Prefer a unique non-empty UUID match; otherwise, only for a complete
+    // catalog, fall back to a unique numeric ID match without conflicting
+    // known UUIDs. Uniqueness is checked against both sides like
+    // applyRetainedAppPreferences() so an accepted target can actually be
+    // restored on the next refresh.
     auto resolveTargets = [&]() {
         auto singleTarget = [](int index) {
             QVector<int> result;
@@ -1109,6 +1135,12 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
                     }
                 }
             }
+        }
+
+        if (!appListComplete) {
+            // A filtered catalog cannot authoritatively resolve numeric IDs
+            // because a dropped record may share the ID with a valid sibling.
+            return QVector<int>();
         }
 
         const bool liveIdUnique = !liveAppPresent || liveIdCounts.value(appId) == 1;
@@ -1163,7 +1195,7 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
         // Record it using a binding that applyRetainedAppPreferences() can
         // actually restore on the next catalog refresh.
         const bool uuidUnique = !appUuid.isEmpty() && liveUuidCounts.value(appUuid) == 1;
-        const bool idUnique = liveIdCounts.value(appId) == 1;
+        const bool idUnique = appListComplete && liveIdCounts.value(appId) == 1;
         if (uuidUnique || idUnique) {
             NvApp pref;
             pref.id = appId;
@@ -1202,7 +1234,7 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
             app.hiddenEdited = false;
             app.directLaunchEdited = false;
         }
-        applyRetainedAppPreferences(validationPreferences, validationApps);
+        applyRetainedAppPreferences(validationPreferences, validationApps, appListComplete);
         int appliedCount = 0;
         int appliedId = 0;
         for (const NvApp& app : validationApps) {
@@ -1223,20 +1255,24 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
     return true;
 }
 
-bool NvComputer::updateAppList(QVector<NvApp> newAppList) {
+bool NvComputer::updateAppList(QVector<NvApp> newAppList, bool catalogComplete) {
     // Preserve client-owned attributes separately from the catalog so that
     // ambiguous duplicate-ID refreshes cannot erase them. Capture current
     // appList changes first, then apply retained preferences where the target
-    // is uniquely identifiable (unique UUID first, then unique numeric ID).
-    syncRetainedAppPreferences(retainedAppPreferences, appList);
-    applyRetainedAppPreferences(retainedAppPreferences, newAppList);
+    // is uniquely identifiable (unique UUID first, then unique numeric ID when
+    // the catalog is complete). A filtered catalog keeps its valid siblings
+    // but is non-authoritative for numeric-ID transfer and absence detachment.
+    syncRetainedAppPreferences(retainedAppPreferences, appList, appListComplete);
+    applyRetainedAppPreferences(retainedAppPreferences, newAppList, catalogComplete);
 
     if (appList == newAppList) {
+        appListComplete = catalogComplete;
         return false;
     }
 
     appList = newAppList;
     sortAppList();
+    appListComplete = catalogComplete;
     return true;
 }
 
@@ -1335,7 +1371,7 @@ bool NvComputer::update(const NvComputer& that)
 
     if (!that.appList.isEmpty()) {
         // updateAppList() handles merging client-side attributes
-        updateAppList(that.appList);
+        updateAppList(that.appList, that.appListComplete);
     }
 
     return changed;

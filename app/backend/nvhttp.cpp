@@ -319,8 +319,11 @@ NvHTTP::quitApp()
 }
 
 QVector<NvDisplayMode>
-NvHTTP::getDisplayModeList(QString serverInfo)
+NvHTTP::getDisplayModeList(QString serverInfo, bool* complete)
 {
+    if (complete != nullptr) {
+        *complete = true;
+    }
     QXmlStreamReader xmlReader(serverInfo);
     QVector<NvDisplayMode> modes;
     QSet<QString> seenModeFields;
@@ -401,6 +404,9 @@ NvHTTP::getDisplayModeList(QString serverInfo)
                 if (!modes.isEmpty() && !isValidMode(modes.last())) {
                     qWarning() << "Skipping incomplete display mode in XML";
                     modes.removeLast();
+                    if (complete != nullptr) {
+                        *complete = false;
+                    }
                 }
                 currentModeDepth = -1;
             }
@@ -420,8 +426,11 @@ NvHTTP::getDisplayModeList(QString serverInfo)
 }
 
 QVector<NvApp>
-NvHTTP::getAppList()
+NvHTTP::getAppList(bool* complete)
 {
+    if (complete != nullptr) {
+        *complete = true;
+    }
     QString appxml = openConnectionToString(m_BaseUrlHttps,
                                             "applist",
                                             nullptr,
@@ -515,6 +524,9 @@ NvHTTP::getAppList()
                 if (!apps.isEmpty() && !apps.last().isInitialized()) {
                     qWarning() << "Skipping incomplete app in applist XML";
                     apps.removeLast();
+                    if (complete != nullptr) {
+                        *complete = false;
+                    }
                 }
                 currentAppDepth = -1;
             }
