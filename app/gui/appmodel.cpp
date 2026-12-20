@@ -274,11 +274,12 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
         int effectiveId = selectedId;
         QString effectiveUuid = selectedUuid;
         if (liveAppPresent) {
+            // Use the live row's authoritative binding for both the live and
+            // retained updates so a stale mirror row cannot write a different
+            // identity than the row being selected.
             const NvApp& liveApp = m_Computer->appList.at(liveIndex);
             effectiveId = liveApp.id;
-            if (!liveApp.uuid.isEmpty()) {
-                effectiveUuid = liveApp.uuid;
-            }
+            effectiveUuid = liveApp.uuid;
         }
 
         if (!m_Computer->setRetainedDirectLaunchPreference(effectiveId, effectiveUuid, directLaunch, liveAppPresent)) {
