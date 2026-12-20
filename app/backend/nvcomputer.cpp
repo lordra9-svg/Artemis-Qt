@@ -1009,20 +1009,32 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
     }
 
     if (liveAppPresent) {
+        // Prefer the unique UUID row so a live app sharing its numeric ID
+        // with another row (for example an entry with no UUID) is still
+        // identified. Fall back to a unique numeric ID without a conflicting
+        // known UUID only when the UUID cannot identify the row.
         int liveIndex = -1;
-        for (int i = 0; i < appList.size(); i++) {
-            const NvApp& app = appList[i];
-            if (app.id != appId) {
-                continue;
+        if (!appUuid.isEmpty() && liveUuidCounts.value(appUuid) == 1) {
+            for (int i = 0; i < appList.size(); i++) {
+                const NvApp& app = appList[i];
+                if (!app.uuid.isEmpty() && app.uuid == appUuid) {
+                    liveIndex = i;
+                    break;
+                }
             }
-            if (!appUuid.isEmpty() && !app.uuid.isEmpty() && app.uuid != appUuid) {
-                continue;
-            }
-            if (liveIndex >= 0) {
-                liveIndex = -1;
+        }
+        else if (liveIdCounts.value(appId) == 1) {
+            for (int i = 0; i < appList.size(); i++) {
+                const NvApp& app = appList[i];
+                if (app.id != appId) {
+                    continue;
+                }
+                if (!appUuid.isEmpty() && !app.uuid.isEmpty() && app.uuid != appUuid) {
+                    continue;
+                }
+                liveIndex = i;
                 break;
             }
-            liveIndex = i;
         }
 
         QVector<NvApp> validationPreferences = updatedPreferences;

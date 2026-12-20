@@ -399,8 +399,8 @@ NvHTTP::getDisplayModeList(QString serverInfo)
             }
             if (currentModeDepth == depth) {
                 if (!modes.isEmpty() && !isValidMode(modes.last())) {
-                    qWarning() << "Invalid display mode XML";
-                    throw std::runtime_error("Invalid display mode XML");
+                    qWarning() << "Skipping incomplete display mode in XML";
+                    modes.removeLast();
                 }
                 currentModeDepth = -1;
             }
@@ -513,8 +513,8 @@ NvHTTP::getAppList()
             }
             if (currentAppDepth == depth) {
                 if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Invalid applist XML";
-                    throw std::runtime_error("Invalid applist XML");
+                    qWarning() << "Skipping incomplete app in applist XML";
+                    apps.removeLast();
                 }
                 currentAppDepth = -1;
             }
