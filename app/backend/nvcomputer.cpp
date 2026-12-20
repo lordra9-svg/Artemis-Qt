@@ -72,8 +72,15 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         if (pref.uuid.isEmpty() && !app.uuid.isEmpty() && appUuidCounts.value(app.uuid) == 1) {
             pref.uuid = app.uuid;
         }
-        pref.hidden = app.hidden;
-        pref.directLaunch = app.directLaunch;
+        // Only explicit user edits are authoritative. Catalog defaults and
+        // values copied from retained preferences during an earlier refresh
+        // must not overwrite a saved preference that couldn't be matched there.
+        if (app.hiddenEdited) {
+            pref.hidden = app.hidden;
+        }
+        if (app.directLaunchEdited) {
+            pref.directLaunch = app.directLaunch;
+        }
         matchedApp[appIndex] = 1;
         matchedPref[prefIndex] = 1;
         if (!pref.hidden && !pref.directLaunch) {
@@ -133,6 +140,9 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
             continue;
         }
         const NvApp& app = apps[i];
+        if (!app.hiddenEdited && !app.directLaunchEdited) {
+            continue;
+        }
         if (!app.hidden && !app.directLaunch) {
             continue;
         }
@@ -218,13 +228,21 @@ void applyRetainedAppPreferences(const QVector<NvApp>& retained, QVector<NvApp>&
     }
 }
 
-void validateServerInfoDocument(const QString& serverInfo)
+struct ParsedServerInfo
+{
+    QString hostname;
+    QString uniqueId;
+    QString pairStatus;
+};
+
+ParsedServerInfo parseServerInfoDocument(const QString& serverInfo)
 {
     QXmlStreamReader xmlReader(serverInfo);
+    ParsedServerInfo parsed;
     bool hasRoot = false;
-    bool hasHostname = false;
-    bool hasUniqueId = false;
-    QString pairStatus;
+    bool seenHostname = false;
+    bool seenUniqueId = false;
+    bool seenPairStatus = false;
 
     int depth = 0;
     int fieldDepth = -1;
@@ -233,16 +251,43 @@ void validateServerInfoDocument(const QString& serverInfo)
     while (!xmlReader.atEnd()) {
         const auto token = xmlReader.readNext();
         if (token == QXmlStreamReader::StartElement) {
+            if (fieldDepth >= 0) {
+                qWarning() << "Unexpected nested markup in server info XML";
+                throw std::runtime_error("Invalid server info XML");
+            }
             ++depth;
-            auto name = xmlReader.name();
+            const auto name = xmlReader.name();
             if (depth == 1 && name == QString("root")) {
+                if (hasRoot) {
+                    qWarning() << "Duplicate root element in server info XML";
+                    throw std::runtime_error("Invalid server info XML");
+                }
                 hasRoot = true;
             }
-            else if (depth == 2 &&
-                     (name == QString("hostname") ||
-                      name == QString("uniqueid") ||
-                      name == QString("PairStatus"))) {
-                fieldName = name.toString();
+            else if (name == QString("hostname") ||
+                     name == QString("uniqueid") ||
+                     name == QString("PairStatus")) {
+                if (depth != 2) {
+                    qWarning() << "Nested server info field in XML:" << name.toString();
+                    throw std::runtime_error("Invalid server info XML");
+                }
+                const QString canonicalName = name.toString();
+                if ((canonicalName == QString("hostname") && seenHostname) ||
+                        (canonicalName == QString("uniqueid") && seenUniqueId) ||
+                        (canonicalName == QString("PairStatus") && seenPairStatus)) {
+                    qWarning() << "Duplicate server info field in XML:" << canonicalName;
+                    throw std::runtime_error("Invalid server info XML");
+                }
+                if (canonicalName == QString("hostname")) {
+                    seenHostname = true;
+                }
+                else if (canonicalName == QString("uniqueid")) {
+                    seenUniqueId = true;
+                }
+                else {
+                    seenPairStatus = true;
+                }
+                fieldName = canonicalName;
                 fieldText.clear();
                 fieldDepth = depth;
             }
@@ -251,13 +296,13 @@ void validateServerInfoDocument(const QString& serverInfo)
             if (fieldDepth == depth && !fieldName.isEmpty()) {
                 const QString value = fieldText.trimmed();
                 if (fieldName == QString("hostname")) {
-                    hasHostname = true;
+                    parsed.hostname = value;
                 }
                 else if (fieldName == QString("uniqueid")) {
-                    hasUniqueId = !value.isEmpty();
+                    parsed.uniqueId = value;
                 }
                 else if (fieldName == QString("PairStatus")) {
-                    pairStatus = value;
+                    parsed.pairStatus = value;
                 }
                 fieldName.clear();
                 fieldText.clear();
@@ -272,12 +317,16 @@ void validateServerInfoDocument(const QString& serverInfo)
 
     if (xmlReader.hasError() ||
             !hasRoot ||
-            !hasHostname ||
-            !hasUniqueId ||
-            (pairStatus != QString("0") && pairStatus != QString("1"))) {
+            !seenHostname ||
+            !seenUniqueId ||
+            !seenPairStatus ||
+            parsed.uniqueId.isEmpty() ||
+            (parsed.pairStatus != QString("0") && parsed.pairStatus != QString("1"))) {
         qWarning() << "Invalid or incomplete server info XML";
         throw std::runtime_error("Invalid server info XML");
     }
+
+    return parsed;
 }
 
 } // namespace
@@ -305,6 +354,10 @@ NvComputer::NvComputer(QSettings& settings)
         settings.setArrayIndex(i);
 
         NvApp app(settings);
+        // Persisted catalog rows may predate the separate preference store;
+        // treat their saved non-default flags as explicit preferences.
+        app.hiddenEdited = app.hidden;
+        app.directLaunchEdited = app.directLaunch;
         this->appList.append(app);
     }
     settings.endArray();
@@ -417,17 +470,17 @@ void NvComputer::sortAppList()
 
 NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
 {
-    validateServerInfoDocument(serverInfo);
+    const ParsedServerInfo parsedServerInfo = parseServerInfoDocument(serverInfo);
 
     this->serverCert = http.serverCert();
 
     this->hasCustomName = false;
-    this->name = NvHTTP::getXmlString(serverInfo, "hostname");
+    this->name = parsedServerInfo.hostname;
     if (this->name.isEmpty()) {
         this->name = "UNKNOWN";
     }
 
-    this->uuid = NvHTTP::getXmlString(serverInfo, "uniqueid");
+    this->uuid = parsedServerInfo.uniqueId;
     QString newMacString = NvHTTP::getXmlString(serverInfo, "mac");
     if (newMacString != "00:00:00:00:00:00") {
         QStringList macOctets = newMacString.split(':');
@@ -496,7 +549,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     // some assumptions about Nvidia hardware that don't apply to Sunshine hosts.
     this->isNvidiaServerSoftware = NvHTTP::getXmlString(serverInfo, "state").contains("MJOLNIR");
 
-    this->pairState = NvHTTP::getXmlString(serverInfo, "PairStatus") == "1" ?
+    this->pairState = parsedServerInfo.pairStatus == QString("1") ?
                 PS_PAIRED : PS_NOT_PAIRED;
 
     // Check for Apollo server support

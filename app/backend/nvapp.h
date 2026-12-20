@@ -39,6 +39,12 @@ public:
     bool isAppCollectorGame = false;
     bool hidden = false;
     bool directLaunch = false;
+
+    // Transient (not serialized) markers recording explicit user edits on
+    // live catalog rows, so refresh-applied defaults are never persisted as
+    // edits or allowed to overwrite retained preferences.
+    bool hiddenEdited = false;
+    bool directLaunchEdited = false;
 };
 
 Q_DECLARE_METATYPE(NvApp)

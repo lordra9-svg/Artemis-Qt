@@ -1396,7 +1396,8 @@ public:
           m_Address(address),
           m_MdnsIpv6Address(mdnsIpv6Address),
           m_Mdns(mdns),
-          m_AboutToQuit(false)
+          m_AboutToQuit(false),
+          m_AddFailureReported(false)
     {
         connect(this, &PendingAddTask::computerAddCompleted,
                 computerManager, &ComputerManager::computerAddCompleted);
@@ -1415,6 +1416,15 @@ private:
     void handleAboutToQuit()
     {
         m_AboutToQuit = true;
+    }
+
+    void reportAddFailure(bool detectedPortBlocking)
+    {
+        if (m_Mdns || m_AboutToQuit || m_AddFailureReported) {
+            return;
+        }
+        m_AddFailureReported = true;
+        emit computerAddCompleted(false, detectedPortBlocking);
     }
 
     QString fetchServerInfo(NvHTTP& http)
@@ -1460,7 +1470,7 @@ private:
                     portTestResult = 0;
                 }
 
-                emit computerAddCompleted(false, portTestResult != 0 && portTestResult != ML_TEST_RESULT_INCONCLUSIVE);
+                reportAddFailure(portTestResult != 0 && portTestResult != ML_TEST_RESULT_INCONCLUSIVE);
             }
             return QString();
         }
@@ -1480,6 +1490,7 @@ private:
             serverInfo = fetchServerInfo(http);
         }
         if (serverInfo.isEmpty()) {
+            reportAddFailure(false);
             return;
         }
 
@@ -1489,9 +1500,7 @@ private:
             newComputer.reset(new NvComputer(http, serverInfo));
         } catch (...) {
             qWarning() << "Failed to parse server info for" << m_Address.toString();
-            if (!m_Mdns) {
-                emit computerAddCompleted(false, false);
-            }
+            reportAddFailure(false);
             return;
         }
 
@@ -1511,6 +1520,7 @@ private:
             Q_ASSERT(http.httpsPort() != 0);
             serverInfo = fetchServerInfo(http);
             if (serverInfo.isEmpty()) {
+                reportAddFailure(false);
                 return;
             }
 
@@ -1533,18 +1543,14 @@ private:
                 }
             } catch (...) {
                 qWarning() << "Failed to parse HTTPS server info for" << m_Address.toString();
-                if (!m_Mdns) {
-                    emit computerAddCompleted(false, false);
-                }
+                reportAddFailure(false);
                 return;
             }
         }
 
         if (hasDuplicateNonzeroAppIds(newComputer->appList) && newComputer->apolloVersion.isEmpty()) {
             qWarning() << "Rejecting duplicate app IDs for non-Apollo host" << newComputer->name;
-            if (!m_Mdns) {
-                emit computerAddCompleted(false, false);
-            }
+            reportAddFailure(false);
             return;
         }
 
@@ -1669,6 +1675,7 @@ private:
     NvAddress m_MdnsIpv6Address;
     bool m_Mdns;
     bool m_AboutToQuit;
+    bool m_AddFailureReported;
 };
 
 void ComputerManager::addNewHost(NvAddress address, bool mdns, NvAddress mdnsIpv6Address)

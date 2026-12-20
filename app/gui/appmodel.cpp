@@ -216,6 +216,7 @@ void AppModel::setAppHidden(int appIndex, bool hidden)
         for (NvApp& app : m_Computer->appList) {
             if (app.id == appId) {
                 app.hidden = hidden;
+                app.hiddenEdited = true;
                 break;
             }
         }
@@ -292,6 +293,14 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
             }
             else {
                 m_Computer->appList[liveIndex].directLaunch = false;
+            }
+            m_Computer->appList[liveIndex].directLaunchEdited = true;
+        }
+        else {
+            // A retained-only selection has no live row to arm, so ensure no
+            // live row remains armed from a previous selection.
+            for (NvApp& app : m_Computer->appList) {
+                app.directLaunch = false;
             }
         }
     }

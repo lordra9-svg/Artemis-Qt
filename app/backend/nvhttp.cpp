@@ -484,11 +484,19 @@ NvHTTP::getAppList()
                     else if (fieldName == QString("UUID")) {
                         apps.last().uuid = fieldText;
                     }
-                    else if (fieldName == QString("IsHdrSupported")) {
-                        apps.last().hdrSupported = fieldText == "1";
-                    }
-                    else if (fieldName == QString("IsAppCollectorGame")) {
-                        apps.last().isAppCollectorGame = fieldText == "1";
+                    else if (fieldName == QString("IsHdrSupported") ||
+                             fieldName == QString("IsAppCollectorGame")) {
+                        const QString flagValue = fieldText.trimmed();
+                        if (flagValue != QString("0") && flagValue != QString("1")) {
+                            qWarning() << "Invalid applist flag value in XML:" << fieldName << flagValue;
+                            throw std::runtime_error("Invalid applist XML");
+                        }
+                        if (fieldName == QString("IsHdrSupported")) {
+                            apps.last().hdrSupported = flagValue == QString("1");
+                        }
+                        else {
+                            apps.last().isAppCollectorGame = flagValue == QString("1");
+                        }
                     }
                 }
                 fieldName.clear();
