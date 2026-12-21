@@ -126,12 +126,14 @@ public:
                     // authoritative catalog instead of matching stale rows.
                     const quint64 attemptGeneration = m_StateGeneration;
                     QString fetchError;
+                    bool fetchFailed = false;
                     bool fetchedComplete = false;
                     m_FetchInFlight = true;
                     try {
                         NvHTTP http{m_Computer};
                         appList = http.getAppList(&fetchedComplete);
                     } catch (const std::exception& e) {
+                        fetchFailed = true;
                         fetchError = QString::fromUtf8(e.what());
                     }
                     m_FetchInFlight = false;
@@ -142,11 +144,15 @@ public:
                         return;
                     }
 
-                    if (!fetchError.isEmpty()) {
+                    if (fetchFailed) {
                         setState(StateFailure);
                         m_TimeoutTimer->stop();
-                        emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC: %1")
-                                       .arg(fetchError));
+                        if (!fetchError.isEmpty()) {
+                            emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC: %1")
+                                           .arg(fetchError));
+                        } else {
+                            emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC"));
+                        }
                         return;
                     }
 
@@ -189,6 +195,7 @@ public:
                     if (!m_HasSelectedApp) {
                         m_SelectedApp = app;
                         m_HasSelectedApp = true;
+                        m_SelectedFromDirectFetch = explicitlyFetched;
                     }
                     m_TimeoutTimer->stop();
                     const int runningAppId = getCurrentGameId();
@@ -200,7 +207,8 @@ public:
                     }
                     if (runningAppId == 0 || selectedIsRunning) {
                         setState(StateStartSession);
-                        session = new Session(m_Computer, app, m_Preferences, selectedIsRunning, false);
+                        session = new Session(m_Computer, app, m_Preferences, selectedIsRunning,
+                                              !m_SelectedFromDirectFetch);
                         emit q->sessionCreated(app.name, session);
                     } else {
                         const int runningIndex = getUniqueAppIndexForId(appList, runningAppId);
@@ -325,6 +333,7 @@ public:
     bool m_FetchInFlight = false;
     NvApp m_SelectedApp;
     bool m_HasSelectedApp = false;
+    bool m_SelectedFromDirectFetch = false;
     int m_QuitTargetAppId = 0;
     QTimer *m_TimeoutTimer;
 };

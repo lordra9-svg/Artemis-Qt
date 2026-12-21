@@ -1709,8 +1709,10 @@ bool Session::startConnectionAsync()
     // GUI/ComputerModel sessions also require an authoritative catalog even
     // after a switch flow stopped the old app; that authority refusal is
     // intentional. CLI sessions launched from an independently fetched catalog
-    // may proceed while the backend catalog is incomplete, but once the
-    // backend catalog is complete the selected identity must still match.
+    // may skip the incomplete-backend check (requireCompleteCatalog=false);
+    // selections from the shared cached catalog still require a complete
+    // backend. Once the backend catalog is complete the selected identity must
+    // still match.
     bool appListComplete = true;
     int runningAppId = 0;
     const QVector<NvApp> backendApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId);

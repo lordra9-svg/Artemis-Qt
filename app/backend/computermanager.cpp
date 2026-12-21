@@ -570,9 +570,16 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 {
     emit computerStateChanged(computer);
 
-    if (computer->pendingQuit && !computer->quitVerificationInFlight &&
-            computer->currentGameId == 0) {
-        computer->pendingQuit = false;
+    bool completed = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->pendingQuit && !computer->quitVerificationInFlight &&
+                computer->currentGameId == 0) {
+            computer->pendingQuit = false;
+            completed = true;
+        }
+    }
+    if (completed) {
         emit quitAppCompleted(QVariant());
     }
 

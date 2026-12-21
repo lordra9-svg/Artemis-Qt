@@ -380,6 +380,8 @@ ParsedServerInfo parseServerInfoDocument(const QString& serverInfo)
     bool seenHostname = false;
     bool seenUniqueId = false;
     bool seenPairStatus = false;
+    bool seenState = false;
+    bool seenCurrentGame = false;
 
     int depth = 0;
     int fieldDepth = -1;
@@ -403,7 +405,9 @@ ParsedServerInfo parseServerInfoDocument(const QString& serverInfo)
             }
             else if (name == QString("hostname") ||
                      name == QString("uniqueid") ||
-                     name == QString("PairStatus")) {
+                     name == QString("PairStatus") ||
+                     name == QString("state") ||
+                     name == QString("currentgame")) {
                 if (depth != 2) {
                     qWarning() << "Nested server info field in XML:" << name.toString();
                     throw std::runtime_error("Invalid server info XML");
@@ -411,7 +415,9 @@ ParsedServerInfo parseServerInfoDocument(const QString& serverInfo)
                 const QString canonicalName = name.toString();
                 if ((canonicalName == QString("hostname") && seenHostname) ||
                         (canonicalName == QString("uniqueid") && seenUniqueId) ||
-                        (canonicalName == QString("PairStatus") && seenPairStatus)) {
+                        (canonicalName == QString("PairStatus") && seenPairStatus) ||
+                        (canonicalName == QString("state") && seenState) ||
+                        (canonicalName == QString("currentgame") && seenCurrentGame)) {
                     qWarning() << "Duplicate server info field in XML:" << canonicalName;
                     throw std::runtime_error("Invalid server info XML");
                 }
@@ -421,8 +427,14 @@ ParsedServerInfo parseServerInfoDocument(const QString& serverInfo)
                 else if (canonicalName == QString("uniqueid")) {
                     seenUniqueId = true;
                 }
-                else {
+                else if (canonicalName == QString("PairStatus")) {
                     seenPairStatus = true;
+                }
+                else if (canonicalName == QString("state")) {
+                    seenState = true;
+                }
+                else {
+                    seenCurrentGame = true;
                 }
                 fieldName = canonicalName;
                 fieldText.clear();
