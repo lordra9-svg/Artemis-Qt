@@ -570,7 +570,8 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 {
     emit computerStateChanged(computer);
 
-    if (computer->pendingQuit && computer->currentGameId == 0) {
+    if (computer->pendingQuit && !computer->quitVerificationInFlight &&
+            computer->currentGameId == 0) {
         computer->pendingQuit = false;
         emit quitAppCompleted(QVariant());
     }
@@ -585,6 +586,7 @@ void ComputerManager::handleQuitAppSucceeded(NvComputer* computer)
     bool reportSuperseded = false;
     {
         QWriteLocker lock(&computer->lock);
+        computer->quitVerificationInFlight = false;
         if (computer->pendingQuit) {
             if (computer->currentGameId == 0) {
                 computer->pendingQuit = false;
@@ -1456,8 +1458,9 @@ private:
                     // The app exited itself and a poll recorded idle first.
                     // Verify the host is still idle without sending cancel.
                     needHostIdleCheck = true;
-                } else if (m_Computer->pendingQuit) {
+                } else {
                     m_Computer->pendingQuit = false;
+                    m_Computer->quitVerificationInFlight = false;
                     failQuit = true;
                 }
             }
@@ -1475,17 +1478,12 @@ private:
                 // already cached idle must still contact the host so a new
                 // session started since discovery is not reported as quit.
                 if (!http.isHostIdle(&verifiedGeneration, &verifiedIdleTimestamp)) {
-                    bool superseded = false;
                     {
                         QWriteLocker lock(&m_Computer->lock);
-                        if (m_Computer->pendingQuit) {
-                            m_Computer->pendingQuit = false;
-                            superseded = true;
-                        }
+                        m_Computer->pendingQuit = false;
+                        m_Computer->quitVerificationInFlight = false;
                     }
-                    if (superseded) {
-                        emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
-                    }
+                    emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
                     return;
                 }
             } else {
@@ -1518,12 +1516,15 @@ private:
                 if (cachedIdle || (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale))) {
                     m_Computer->currentGameId = 0;
                     publishCompletion = true;
-                } else if (m_Computer->currentGameId != 0 && m_Computer->pendingQuit) {
+                } else {
                     // A successor app or same-ID new session was observed
                     // after the idle verification; let that state stand and
                     // report the cancelled quit attempt.
                     m_Computer->pendingQuit = false;
                     failQuit = true;
+                }
+                if (!publishCompletion) {
+                    m_Computer->quitVerificationInFlight = false;
                 }
             }
             if (publishCompletion) {
@@ -1535,6 +1536,7 @@ private:
             {
                 QWriteLocker lock(&m_Computer->lock);
                 m_Computer->pendingQuit = false;
+                m_Computer->quitVerificationInFlight = false;
             }
             if (e.getStatusCode() == 599) {
                 // 599 is a special code we make a custom message for
@@ -1548,12 +1550,14 @@ private:
             {
                 QWriteLocker lock(&m_Computer->lock);
                 m_Computer->pendingQuit = false;
+                m_Computer->quitVerificationInFlight = false;
             }
             emit quitAppFailed(e.toQString());
         } catch (const std::exception& e) {
             {
                 QWriteLocker lock(&m_Computer->lock);
                 m_Computer->pendingQuit = false;
+                m_Computer->quitVerificationInFlight = false;
             }
             emit quitAppFailed(QString::fromUtf8(e.what()));
         }
@@ -1567,6 +1571,7 @@ void ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
 {
     QWriteLocker lock(&computer->lock);
     computer->pendingQuit = true;
+    computer->quitVerificationInFlight = true;
 
     PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId);
     QThreadPool::globalInstance()->start(quit);

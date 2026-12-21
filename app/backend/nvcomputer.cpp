@@ -545,6 +545,7 @@ NvComputer::NvComputer(QSettings& settings)
     sortAppList();
 
     this->currentGameId = 0;
+    this->quitVerificationInFlight = false;
     this->pairState = PS_UNKNOWN;
     this->state = CS_UNKNOWN;
     this->gfeVersion = nullptr;
@@ -767,6 +768,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     this->activeAddress = http.address();
     this->state = NvComputer::CS_ONLINE;
     this->pendingQuit = false;
+    this->quitVerificationInFlight = false;
     this->isSupportedServerVersion = CompatFetcher::isGfeVersionSupported(this->gfeVersion);
     
     // Parse server commands (Apollo/Sunshine servers only)

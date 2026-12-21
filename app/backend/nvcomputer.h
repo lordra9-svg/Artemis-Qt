@@ -30,6 +30,7 @@ private:
     bool updateAppList(QVector<NvApp> newAppList, bool catalogComplete = true);
 
     bool pendingQuit;
+    bool quitVerificationInFlight = false;
 
 public:
     NvComputer() = default;
