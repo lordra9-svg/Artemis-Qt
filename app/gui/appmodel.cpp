@@ -180,7 +180,7 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
     // Build the session from the validated snapshot row, not the model copy,
     // and carry the authorized launch/resume decision into the session.
     NvApp app = liveApp;
-    return new Session(m_Computer, app, nullptr, resume);
+    return new Session(m_Computer, app, nullptr, resume, true);
 }
 
 Session* AppModel::createSessionForApp(int appIndex)

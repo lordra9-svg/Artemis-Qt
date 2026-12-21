@@ -200,7 +200,7 @@ public:
                     }
                     if (runningAppId == 0 || selectedIsRunning) {
                         setState(StateStartSession);
-                        session = new Session(m_Computer, app, m_Preferences, selectedIsRunning);
+                        session = new Session(m_Computer, app, m_Preferences, selectedIsRunning, false);
                         emit q->sessionCreated(app.name, session);
                     } else {
                         const int runningIndex = getUniqueAppIndexForId(appList, runningAppId);

@@ -44,6 +44,10 @@ public:
 
     explicit NvComputer(QSettings& settings);
 
+    // Validates the required server-info document fields and returns the
+    // host UUID; throws std::runtime_error for incomplete/malformed XML.
+    static QString validateServerInfoDocument(const QString& serverInfo);
+
     void
     setRemoteAddress(QHostAddress);
 
@@ -113,6 +117,7 @@ public:
     NvAddress activeAddress;
     uint16_t activeHttpsPort;
     int currentGameId;
+    quint64 runningStateGeneration = 0;
     QString gfeVersion;
     QString appVersion;
     QVector<NvDisplayMode> displayModes;

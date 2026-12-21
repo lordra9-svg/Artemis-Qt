@@ -46,7 +46,7 @@ NvHTTP::NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert
 NvHTTP::NvHTTP(NvComputer* computer) :
     NvHTTP(computer->activeAddress, computer->activeHttpsPort, computer->serverCert)
 {
-
+    m_ExpectedServerUuid = computer->uuid;
 }
 
 void NvHTTP::setServerCert(QSslCertificate serverCert)
@@ -331,8 +331,15 @@ NvHTTP::quitApp()
     verifyResponseStatus(response);
 
     // Newer GFE versions will just return success even if quitting fails
-    // if we're not the original requester.
-    if (getCurrentGame(getServerInfo(NvHTTP::NVLL_ERROR)) != 0) {
+    // if we're not the original requester. Validate the full server-info
+    // document and host UUID just like the poller before accepting idle.
+    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
+    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
+    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
+        qWarning() << "Quit verification failed: host UUID mismatch";
+        throw std::runtime_error("Server info host UUID mismatch");
+    }
+    if (getCurrentGame(serverInfo) != 0) {
         // Generate a synthetic GfeResponseException letting the caller know
         // that they can't kill someone else's stream.
         throw GfeHttpResponseException(599, "");

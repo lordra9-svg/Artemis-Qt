@@ -216,6 +216,7 @@ class ComputerManager : public QObject
     friend class PendingAddTask;
     friend class PendingPairingTask;
     friend class PendingOTPPairingTask;
+    friend class PendingQuitTask;
     friend class DelayedFlushThread;
 
 public:
@@ -269,6 +270,8 @@ private slots:
     void handleAboutToQuit();
 
     void handleComputerStateChanged(NvComputer* computer);
+
+    void handleQuitAppSucceeded(NvComputer* computer);
 
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 

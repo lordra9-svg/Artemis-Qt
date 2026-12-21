@@ -11,6 +11,7 @@
 #include "utils.h"
 
 #include <QReadWriteLock>
+#include <exception>
 
 #ifdef HAVE_FFMPEG
 #include "video/ffmpeg.h"
@@ -600,12 +601,13 @@ bool Session::populateDecoderProperties(SDL_Window* window)
 }
 
 Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences,
-                 bool resume)
+                 bool resume, bool requireCompleteCatalog)
     : m_Preferences(preferences ? preferences : StreamingPreferences::get()),
       m_IsFullScreen(m_Preferences->windowMode != StreamingPreferences::WM_WINDOWED || !WMUtils::isRunningDesktopEnvironment()),
       m_Computer(computer),
       m_App(app),
       m_Resume(resume),
+      m_RequireCompleteCatalog(requireCompleteCatalog),
       m_Window(nullptr),
       m_VideoDecoder(nullptr),
       m_DecoderLock(0),
@@ -1398,6 +1400,7 @@ private:
                 http.quitApp();
             } catch (const GfeHttpResponseException&) {
             } catch (const QtNetworkReplyException&) {
+            } catch (const std::exception&) {
             }
 
             // Exit the entire program if requested
@@ -1702,14 +1705,17 @@ bool Session::startConnectionAsync()
     SDL_Delay(1500);
 
     // The caller authorized an explicit launch or resume decision. Refuse to
-    // send a mismatched verb if the host running state changed in the meantime.
-    const int expectedRunningAppId = m_Resume ? m_App.id : 0;
-    bool runningStateMatches = false;
-    {
-        QReadLocker lock(&m_Computer->lock);
-        runningStateMatches = (m_Computer->currentGameId == expectedRunningAppId);
+    // send a mismatched verb if the host running state or catalog authority
+    // changed in the meantime.
+    bool appListComplete = true;
+    int runningAppId = 0;
+    m_Computer->snapshotAppList(&appListComplete, &runningAppId);
+    if (m_RequireCompleteCatalog && !appListComplete) {
+        emit displayLaunchError(tr("The app list could not be verified before the session could start. Please try again."));
+        return false;
     }
-    if (!runningStateMatches) {
+    const int expectedRunningAppId = m_Resume ? m_App.id : 0;
+    if (runningAppId != expectedRunningAppId) {
         emit displayLaunchError(tr("The running application changed before the session could start."));
         return false;
     }

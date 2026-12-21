@@ -577,6 +577,35 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
     saveHost(computer);
 }
 
+void ComputerManager::handleQuitAppSucceeded(NvComputer* computer)
+{
+    bool reportSuccess = false;
+    bool reportSuperseded = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->pendingQuit) {
+            if (computer->currentGameId == 0) {
+                computer->pendingQuit = false;
+                reportSuccess = true;
+            }
+            else {
+                computer->pendingQuit = false;
+                reportSuperseded = true;
+            }
+        }
+    }
+
+    // Emit state updates first, then exactly one terminal quit result.
+    handleComputerStateChanged(computer);
+
+    if (reportSuccess) {
+        emit quitAppCompleted(QVariant());
+    }
+    else if (reportSuperseded) {
+        emit quitAppCompleted(QVariant(tr("The running application changed before it could be quit. Please try again.")));
+    }
+}
+
 QVector<NvComputer*> ComputerManager::getComputers()
 {
     QReadLocker lock(&m_Lock);
@@ -1399,14 +1428,12 @@ public:
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::quitAppCompleted);
         connect(this, &PendingQuitTask::quitAppSucceeded,
-                computerManager, [computerManager, computer]() {
-            computerManager->clientSideAttributeUpdated(computer);
-        });
+                computerManager, &ComputerManager::handleQuitAppSucceeded);
     }
 
 signals:
     void quitAppFailed(QString error);
-    void quitAppSucceeded();
+    void quitAppSucceeded(NvComputer* computer);
 
 private:
     void run()
@@ -1418,10 +1445,12 @@ private:
             // changed since the user confirmed quitting it.
             bool expectedMatches = false;
             bool failQuit = false;
+            quint64 expectedGeneration = 0;
             {
                 QWriteLocker lock(&m_Computer->lock);
                 if (m_Computer->currentGameId == m_ExpectedAppId) {
                     expectedMatches = true;
+                    expectedGeneration = m_Computer->runningStateGeneration;
                 } else if (m_Computer->pendingQuit) {
                     m_Computer->pendingQuit = false;
                     failQuit = true;
@@ -1445,18 +1474,21 @@ private:
             failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
-                if (m_Computer->currentGameId == m_ExpectedAppId) {
+                if (m_Computer->currentGameId == m_ExpectedAppId &&
+                        (m_Computer->runningStateGeneration == expectedGeneration ||
+                         m_ExpectedAppId == 0)) {
                     m_Computer->currentGameId = 0;
                     publishCompletion = true;
                 } else if (m_Computer->currentGameId != 0 && m_Computer->pendingQuit) {
-                    // A successor app is already running; let that state
-                    // stand and report the cancelled quit attempt.
+                    // A successor app or same-ID new session was observed;
+                    // let that state stand and report the cancelled quit
+                    // attempt.
                     m_Computer->pendingQuit = false;
                     failQuit = true;
                 }
             }
             if (publishCompletion) {
-                emit quitAppSucceeded();
+                emit quitAppSucceeded(m_Computer);
             } else if (failQuit) {
                 emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
             }

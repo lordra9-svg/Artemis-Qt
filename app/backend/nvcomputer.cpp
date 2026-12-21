@@ -116,7 +116,8 @@ bool canPreserveSelectedUuid(const QVector<NvApp>& appList,
                                          appId, appUuid);
 }
 
-void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& apps, bool authoritative)
+void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& apps, bool authoritative,
+                                bool seedDirectLaunchUuid = true)
 {
     if (!authoritative) {
         // A catalog with incomplete/dropped records cannot authoritatively
@@ -247,7 +248,13 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         }
         NvApp pref;
         pref.id = app.id;
-        pref.uuid = uuidUnique ? app.uuid : QString();
+        pref.hidden = app.hidden;
+        pref.directLaunch = app.directLaunch;
+        // Legacy Direct Launch flags may stem from old ID-collision rows.
+        // Do not promote them into durable UUID bindings during migration.
+        const bool seedUuid = uuidUnique &&
+                (!pref.directLaunch || seedDirectLaunchUuid);
+        pref.uuid = seedUuid ? app.uuid : QString();
         const bool uuidRestorable = !pref.uuid.isEmpty() &&
                 retainedUuidCounts.value(pref.uuid) == 0;
         const bool idRestorable = idUnique &&
@@ -257,8 +264,6 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
             // choice that applyRetainedAppPreferences() cannot restore.
             continue;
         }
-        pref.hidden = app.hidden;
-        pref.directLaunch = app.directLaunch;
         retained.append(pref);
         if (!pref.uuid.isEmpty()) {
             retainedUuidCounts[pref.uuid]++;
@@ -462,6 +467,11 @@ ParsedServerInfo parseServerInfoDocument(const QString& serverInfo)
 
 } // namespace
 
+QString NvComputer::validateServerInfoDocument(const QString& serverInfo)
+{
+    return parseServerInfoDocument(serverInfo).uniqueId;
+}
+
 NvComputer::NvComputer(QSettings& settings)
 {
     this->name = settings.value(SER_NAME).toString();
@@ -520,9 +530,10 @@ NvComputer::NvComputer(QSettings& settings)
         // the creation path against an initially empty retained store; the
         // cached catalog itself stays non-authoritative because appListComplete
         // remains false. Unique UUID / unambiguous numeric-ID rules prevent
-        // guessing on duplicate or ambiguous legacy rows, and existing
-        // appprefs entries are never merged or overwritten here.
-        syncRetainedAppPreferences(this->retainedAppPreferences, this->appList, true);
+        // guessing on duplicate or ambiguous legacy rows, legacy Direct Launch
+        // flags do not seed durable UUID bindings, and existing appprefs
+        // entries are never merged or overwritten here.
+        syncRetainedAppPreferences(this->retainedAppPreferences, this->appList, true, false);
     }
     sortAppList();
 
@@ -1529,6 +1540,10 @@ bool NvComputer::update(const NvComputer& that)
     // Lock us for write and them for read
     QWriteLocker thisLock(&this->lock);
     QReadLocker thatLock(&that.lock);
+
+    // Every successful poll observation gets a new generation so a pending
+    // quit cannot clear a same-ID successor observed after its check.
+    ++this->runningStateGeneration;
 
     // UUID may not change or we're talking to a new PC
     Q_ASSERT(this->uuid == that.uuid);

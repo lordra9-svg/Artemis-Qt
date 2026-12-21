@@ -223,4 +223,5 @@ private:
     NvAddress m_Address;
     QNetworkAccessManager m_Nam;
     QSslCertificate m_ServerCert;
+    QString m_ExpectedServerUuid;
 };
