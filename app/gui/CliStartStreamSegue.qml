@@ -80,7 +80,7 @@ Item {
 
         function quitApp() {
             var component = Qt.createComponent("QuitSegue.qml")
-            var params = {"appName": appName, "quitRunningAppFn": function() { launcher.quitRunningApp() }}
+            var params = {"appName": appName, "quitRunningAppFn": function() { return launcher.quitRunningApp() }}
             stackView.push(component.createObject(stackView, params))
         }
 

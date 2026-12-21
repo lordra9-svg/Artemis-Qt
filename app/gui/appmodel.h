@@ -48,7 +48,7 @@ public:
 
     Q_INVOKABLE bool canQuitRunningApp(int appId, QString appUuid, QString appName) const;
 
-    Q_INVOKABLE void quitRunningApp(int expectedAppId);
+    Q_INVOKABLE int quitRunningApp(int expectedAppId);
 
     Q_INVOKABLE bool setAppHidden(int appIndex, bool hidden);
 

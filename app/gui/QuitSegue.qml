@@ -9,11 +9,16 @@ Item {
     property var quitRunningAppFn
     property Session nextSession : null
     property string nextAppName : ""
+    property int requestId: 0
 
     property string stageText : qsTr("Quitting %1...").arg(appName)
 
-    function quitAppCompleted(error)
+    function quitAppCompleted(completedRequestId, error)
     {
+        if (requestId === 0 || completedRequestId !== requestId) {
+            return
+        }
+
         // Display a failed dialog if we got an error
         if (error !== undefined) {
             errorDialog.text = error
@@ -42,7 +47,7 @@ Item {
 
         // Start the quit operation if requested
         if (quitRunningAppFn) {
-            quitRunningAppFn()
+            requestId = quitRunningAppFn()
         }
     }
 

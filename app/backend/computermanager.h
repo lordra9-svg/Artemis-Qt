@@ -238,7 +238,7 @@ public:
 
     void pairHostWithOTP(NvComputer* computer, QString pin, QString passphrase);
 
-    void quitRunningApp(NvComputer* computer, int expectedAppId);
+    int quitRunningApp(NvComputer* computer, int expectedAppId);
 
     QVector<NvComputer*> getComputers();
 
@@ -264,14 +264,16 @@ signals:
 
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
 
-    void quitAppCompleted(QVariant error);
+    void quitAppCompleted(int requestId, QVariant error);
 
 private slots:
     void handleAboutToQuit();
 
     void handleComputerStateChanged(NvComputer* computer);
 
-    void handleQuitAppSucceeded(NvComputer* computer);
+    void handleQuitAppSucceeded(int requestId, NvComputer* computer);
+
+    void handleQuitAppFailed(int requestId, QString error);
 
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
@@ -298,4 +300,5 @@ private:
     QMutex m_DelayedFlushMutex; // Lock ordering: Must never be acquired while holding NvComputer lock
     QWaitCondition m_DelayedFlushCondition;
     bool m_NeedsDelayedFlush;
+    int m_NextQuitRequestId = 1;
 };

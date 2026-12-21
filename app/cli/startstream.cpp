@@ -228,7 +228,7 @@ public:
         case Event::AppQuitRequested:
             if (m_State == StateSeekApp) {
                 m_AwaitingQuitCompletion = true;
-                m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
+                m_QuitRequestId = m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
             }
             break;
         // Occurs when the previous app quit has been completed. Wait for this
@@ -383,6 +383,7 @@ public:
     bool m_SelectedFromDirectFetch = false;
     bool m_AwaitingQuitCompletion = false;
     int m_QuitTargetAppId = 0;
+    int m_QuitRequestId = 0;
     QTimer *m_TimeoutTimer;
 };
 
@@ -414,11 +415,12 @@ void Launcher::execute(ComputerManager *manager)
     d->handleEvent(event);
 }
 
-void Launcher::quitRunningApp()
+int Launcher::quitRunningApp()
 {
     Q_D(Launcher);
     Event event(Event::AppQuitRequested);
     d->handleEvent(event);
+    return d->m_QuitRequestId;
 }
 
 bool Launcher::isExecuted() const
@@ -450,9 +452,12 @@ void Launcher::onTimeout()
     d->handleEvent(event);
 }
 
-void Launcher::onQuitAppCompleted(QVariant error)
+void Launcher::onQuitAppCompleted(int requestId, QVariant error)
 {
     Q_D(Launcher);
+    if (requestId != d->m_QuitRequestId || !d->m_AwaitingQuitCompletion) {
+        return;
+    }
     Event event(Event::AppQuitCompleted);
     event.errorMessage = error.toString();
     d->handleEvent(event);

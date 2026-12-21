@@ -25,7 +25,7 @@ public:
                       QObject *parent = nullptr);
     ~Launcher();
     Q_INVOKABLE void execute(ComputerManager *manager);
-    Q_INVOKABLE void quitRunningApp();
+    Q_INVOKABLE int quitRunningApp();
     Q_INVOKABLE bool isExecuted() const;
 
 signals:
@@ -39,7 +39,7 @@ private slots:
     void onComputerFound(NvComputer *computer);
     void onComputerUpdated(NvComputer *computer);
     void onTimeout();
-    void onQuitAppCompleted(QVariant error);
+    void onQuitAppCompleted(int requestId, QVariant error);
 
 private:
     QScopedPointer<LauncherPrivate> m_DPtr;

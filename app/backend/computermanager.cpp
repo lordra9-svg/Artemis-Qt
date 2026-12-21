@@ -571,23 +571,26 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
     emit computerStateChanged(computer);
 
     bool completed = false;
+    int requestId = 0;
     {
         QWriteLocker lock(&computer->lock);
         if (computer->pendingQuit && !computer->quitVerificationInFlight &&
                 computer->currentGameId == 0) {
+            requestId = computer->pendingQuitRequestId;
             computer->pendingQuit = false;
+            computer->pendingQuitRequestId = 0;
             completed = true;
         }
     }
     if (completed) {
-        emit quitAppCompleted(QVariant());
+        emit quitAppCompleted(requestId, QVariant());
     }
 
     // Save updates to this host
     saveHost(computer);
 }
 
-void ComputerManager::handleQuitAppSucceeded(NvComputer* computer)
+void ComputerManager::handleQuitAppSucceeded(int requestId, NvComputer* computer)
 {
     bool reportSuccess = false;
     bool reportSuperseded = false;
@@ -603,6 +606,7 @@ void ComputerManager::handleQuitAppSucceeded(NvComputer* computer)
                 computer->pendingQuit = false;
                 reportSuperseded = true;
             }
+            computer->pendingQuitRequestId = 0;
         }
     }
 
@@ -610,11 +614,16 @@ void ComputerManager::handleQuitAppSucceeded(NvComputer* computer)
     handleComputerStateChanged(computer);
 
     if (reportSuccess) {
-        emit quitAppCompleted(QVariant());
+        emit quitAppCompleted(requestId, QVariant());
     }
     else if (reportSuperseded) {
-        emit quitAppCompleted(QVariant(tr("The running application changed before it could be quit. Please try again.")));
+        emit quitAppCompleted(requestId, QVariant(tr("The running application changed before it could be quit. Please try again.")));
     }
+}
+
+void ComputerManager::handleQuitAppFailed(int requestId, QString error)
+{
+    emit quitAppCompleted(requestId, QVariant(error));
 }
 
 QVector<NvComputer*> ComputerManager::getComputers()
@@ -1433,23 +1442,27 @@ class PendingQuitTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingQuitTask(ComputerManager* computerManager, NvComputer* computer, int expectedAppId)
-        : m_Computer(computer), m_ExpectedAppId(expectedAppId)
+    PendingQuitTask(ComputerManager* computerManager, NvComputer* computer,
+                    int expectedAppId, int requestId)
+        : m_Computer(computer), m_ExpectedAppId(expectedAppId), m_RequestId(requestId)
     {
         connect(this, &PendingQuitTask::quitAppFailed,
-                computerManager, &ComputerManager::quitAppCompleted);
+                computerManager, &ComputerManager::handleQuitAppFailed);
         connect(this, &PendingQuitTask::quitAppSucceeded,
                 computerManager, &ComputerManager::handleQuitAppSucceeded);
     }
 
 signals:
-    void quitAppFailed(QString error);
-    void quitAppSucceeded(NvComputer* computer);
+    void quitAppFailed(int requestId, QString error);
+    void quitAppSucceeded(int requestId, NvComputer* computer);
 
 private:
     void run()
     {
         NvHTTP http(m_Computer);
+        auto reportFailure = [&](const QString& message) {
+            emit quitAppFailed(m_RequestId, message);
+        };
 
         try {
             // Do not issue the host-wide cancel if the cached running app
@@ -1473,7 +1486,7 @@ private:
             }
             if (!expectedMatches && !needHostIdleCheck) {
                 if (failQuit) {
-                    emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
+                    reportFailure(tr("The running application changed before it could be quit. Please try again."));
                 }
                 return;
             }
@@ -1484,7 +1497,7 @@ private:
                     m_Computer->pendingQuit = false;
                     m_Computer->quitVerificationInFlight = false;
                 }
-                emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
+                reportFailure(tr("The running application changed before it could be quit. Please try again."));
             };
 
             quint64 verifiedGeneration = 0;
@@ -1550,9 +1563,9 @@ private:
                 }
             }
             if (publishCompletion) {
-                emit quitAppSucceeded(m_Computer);
+                emit quitAppSucceeded(m_RequestId, m_Computer);
             } else if (failQuit) {
-                emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
+                reportFailure(tr("The running application changed before it could be quit. Please try again."));
             }
         } catch (const GfeHttpResponseException& e) {
             {
@@ -1562,11 +1575,11 @@ private:
             }
             if (e.getStatusCode() == 599) {
                 // 599 is a special code we make a custom message for
-                emit quitAppFailed(tr("The running game wasn't started by this PC. "
+                reportFailure(tr("The running game wasn't started by this PC. "
                                       "You must quit the game on the host PC manually or use the device that originally started the game."));
             }
             else {
-                emit quitAppFailed(e.toQString());
+                reportFailure(e.toQString());
             }
         } catch (const QtNetworkReplyException& e) {
             {
@@ -1574,29 +1587,33 @@ private:
                 m_Computer->pendingQuit = false;
                 m_Computer->quitVerificationInFlight = false;
             }
-            emit quitAppFailed(e.toQString());
+            reportFailure(e.toQString());
         } catch (const std::exception& e) {
             {
                 QWriteLocker lock(&m_Computer->lock);
                 m_Computer->pendingQuit = false;
                 m_Computer->quitVerificationInFlight = false;
             }
-            emit quitAppFailed(QString::fromUtf8(e.what()));
+            reportFailure(QString::fromUtf8(e.what()));
         }
     }
 
     NvComputer* m_Computer;
     int m_ExpectedAppId;
+    int m_RequestId;
 };
 
-void ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
+int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
 {
     QWriteLocker lock(&computer->lock);
+    const int requestId = m_NextQuitRequestId++;
     computer->pendingQuit = true;
+    computer->pendingQuitRequestId = requestId;
     computer->quitVerificationInFlight = true;
 
-    PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId);
+    PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId, requestId);
     QThreadPool::globalInstance()->start(quit);
+    return requestId;
 }
 
 void ComputerManager::stopPollingAsync()

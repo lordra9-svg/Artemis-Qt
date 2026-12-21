@@ -30,6 +30,7 @@ private:
     bool updateAppList(QVector<NvApp> newAppList, bool catalogComplete = true);
 
     bool pendingQuit;
+    int pendingQuitRequestId = 0;
     bool quitVerificationInFlight = false;
 
 public:

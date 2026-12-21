@@ -363,9 +363,9 @@ QHash<int, QByteArray> AppModel::roleNames() const
     return names;
 }
 
-void AppModel::quitRunningApp(int expectedAppId)
+int AppModel::quitRunningApp(int expectedAppId)
 {
-    m_ComputerManager->quitRunningApp(m_Computer, expectedAppId);
+    return m_ComputerManager->quitRunningApp(m_Computer, expectedAppId);
 }
 
 bool AppModel::matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,
