@@ -1705,8 +1705,11 @@ bool Session::startConnectionAsync()
     SDL_Delay(1500);
 
     // The caller authorized an explicit launch or resume decision. Refuse to
-    // send a mismatched verb if the host running state or catalog authority
-    // changed in the meantime.
+    // send a mismatched verb if the host running state changed in the meantime.
+    // GUI/ComputerModel sessions also require an authoritative catalog even
+    // after a switch flow stopped the old app; that authority refusal is
+    // intentional. CLI sessions launch from their own validated fetch and skip
+    // this backend catalog check.
     bool appListComplete = true;
     int runningAppId = 0;
     m_Computer->snapshotAppList(&appListComplete, &runningAppId);

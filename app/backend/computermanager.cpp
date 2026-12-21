@@ -1445,12 +1445,10 @@ private:
             // changed since the user confirmed quitting it.
             bool expectedMatches = false;
             bool failQuit = false;
-            quint64 expectedGeneration = 0;
             {
                 QWriteLocker lock(&m_Computer->lock);
                 if (m_Computer->currentGameId == m_ExpectedAppId) {
                     expectedMatches = true;
-                    expectedGeneration = m_Computer->runningStateGeneration;
                 } else if (m_Computer->pendingQuit) {
                     m_Computer->pendingQuit = false;
                     failQuit = true;
@@ -1463,20 +1461,21 @@ private:
                 return;
             }
 
+            quint64 verifiedGeneration = 0;
             if (m_ExpectedAppId != 0) {
-                http.quitApp();
+                http.quitApp(&verifiedGeneration);
             }
 
             // quitApp() verified that the host is no longer running the old
-            // app. Only clear the cached running ID if no newer poller state
-            // installed a different app while we were waiting.
+            // app. Only clear the cached running ID if no poller observation
+            // installed a successor after that idle verification boundary.
             bool publishCompletion = false;
             failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
-                if (m_Computer->currentGameId == m_ExpectedAppId &&
-                        (m_Computer->runningStateGeneration == expectedGeneration ||
-                         m_ExpectedAppId == 0)) {
+                const bool generationMatches = m_ExpectedAppId == 0 ||
+                        m_Computer->runningStateGeneration == verifiedGeneration;
+                if (m_Computer->currentGameId == m_ExpectedAppId && generationMatches) {
                     m_Computer->currentGameId = 0;
                     publishCompletion = true;
                 } else if (m_Computer->currentGameId != 0 && m_Computer->pendingQuit) {

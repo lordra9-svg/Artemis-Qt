@@ -47,6 +47,7 @@ NvHTTP::NvHTTP(NvComputer* computer) :
     NvHTTP(computer->activeAddress, computer->activeHttpsPort, computer->serverCert)
 {
     m_ExpectedServerUuid = computer->uuid;
+    m_Computer = computer;
 }
 
 void NvHTTP::setServerCert(QSslCertificate serverCert)
@@ -317,8 +318,12 @@ NvHTTP::startApp(QString verb,
 }
 
 void
-NvHTTP::quitApp()
+NvHTTP::quitApp(quint64* verifiedRunningStateGeneration)
 {
+    if (verifiedRunningStateGeneration != nullptr && m_Computer == nullptr) {
+        throw std::runtime_error("Missing computer for quit verification boundary");
+    }
+
     QString response =
             openConnectionToString(m_BaseUrlHttps,
                                    "cancel",
@@ -333,16 +338,31 @@ NvHTTP::quitApp()
     // Newer GFE versions will just return success even if quitting fails
     // if we're not the original requester. Validate the full server-info
     // document and host UUID just like the poller before accepting idle.
-    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
-    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
-    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
-        qWarning() << "Quit verification failed: host UUID mismatch";
-        throw std::runtime_error("Server info host UUID mismatch");
+    // Hold the computer lock across the idle check and generation capture so
+    // poll observations are strictly ordered before or after verification.
+    auto verifyIdle = [&]() {
+        const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
+        const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
+        if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
+            qWarning() << "Quit verification failed: host UUID mismatch";
+            throw std::runtime_error("Server info host UUID mismatch");
+        }
+        if (getCurrentGame(serverInfo) != 0) {
+            // Generate a synthetic GfeResponseException letting the caller
+            // know that they can't kill someone else's stream.
+            throw GfeHttpResponseException(599, "");
+        }
+        if (verifiedRunningStateGeneration != nullptr) {
+            *verifiedRunningStateGeneration = m_Computer->runningStateGeneration;
+        }
+    };
+
+    if (m_Computer != nullptr) {
+        QWriteLocker lock(&m_Computer->lock);
+        verifyIdle();
     }
-    if (getCurrentGame(serverInfo) != 0) {
-        // Generate a synthetic GfeResponseException letting the caller know
-        // that they can't kill someone else's stream.
-        throw GfeHttpResponseException(599, "");
+    else {
+        verifyIdle();
     }
 }
 

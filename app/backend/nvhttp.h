@@ -170,7 +170,7 @@ public:
     parseQuad(QString quad);
 
     void
-    quitApp();
+    quitApp(quint64* verifiedRunningStateGeneration = nullptr);
 
     void
     startApp(QString verb,
@@ -224,4 +224,5 @@ private:
     QNetworkAccessManager m_Nam;
     QSslCertificate m_ServerCert;
     QString m_ExpectedServerUuid;
+    NvComputer* m_Computer = nullptr;
 };
