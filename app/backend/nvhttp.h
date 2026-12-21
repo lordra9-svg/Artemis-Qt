@@ -170,7 +170,8 @@ public:
     parseQuad(QString quad);
 
     void
-    quitApp(quint64* verifiedRunningStateGeneration = nullptr);
+    quitApp(quint64* verifiedRunningStateGeneration = nullptr,
+            quint64* verifiedIdleTimestamp = nullptr);
 
     void
     startApp(QString verb,

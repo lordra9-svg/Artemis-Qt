@@ -318,9 +318,11 @@ NvHTTP::startApp(QString verb,
 }
 
 void
-NvHTTP::quitApp(quint64* verifiedRunningStateGeneration)
+NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
+                quint64* verifiedIdleTimestamp)
 {
-    if (verifiedRunningStateGeneration != nullptr && m_Computer == nullptr) {
+    if ((verifiedRunningStateGeneration != nullptr || verifiedIdleTimestamp != nullptr) &&
+            m_Computer == nullptr) {
         throw std::runtime_error("Missing computer for quit verification boundary");
     }
 
@@ -338,31 +340,26 @@ NvHTTP::quitApp(quint64* verifiedRunningStateGeneration)
     // Newer GFE versions will just return success even if quitting fails
     // if we're not the original requester. Validate the full server-info
     // document and host UUID just like the poller before accepting idle.
-    // Hold the computer lock across the idle check and generation capture so
-    // poll observations are strictly ordered before or after verification.
-    auto verifyIdle = [&]() {
-        const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
-        const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
-        if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
-            qWarning() << "Quit verification failed: host UUID mismatch";
-            throw std::runtime_error("Server info host UUID mismatch");
-        }
-        if (getCurrentGame(serverInfo) != 0) {
-            // Generate a synthetic GfeResponseException letting the caller
-            // know that they can't kill someone else's stream.
-            throw GfeHttpResponseException(599, "");
-        }
-        if (verifiedRunningStateGeneration != nullptr) {
-            *verifiedRunningStateGeneration = m_Computer->runningStateGeneration;
-        }
-    };
-
-    if (m_Computer != nullptr) {
-        QWriteLocker lock(&m_Computer->lock);
-        verifyIdle();
+    // Record the monotonic idle-response boundary so PendingQuitTask can
+    // distinguish pre-verification observations from newer successors.
+    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
+    const quint64 idleTimestamp = NvComputer::monotonicTimestamp();
+    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
+    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
+        qWarning() << "Quit verification failed: host UUID mismatch";
+        throw std::runtime_error("Server info host UUID mismatch");
     }
-    else {
-        verifyIdle();
+    if (getCurrentGame(serverInfo) != 0) {
+        // Generate a synthetic GfeResponseException letting the caller know
+        // that they can't kill someone else's stream.
+        throw GfeHttpResponseException(599, "");
+    }
+    if (verifiedIdleTimestamp != nullptr) {
+        *verifiedIdleTimestamp = idleTimestamp;
+    }
+    if (verifiedRunningStateGeneration != nullptr) {
+        QReadLocker lock(&m_Computer->lock);
+        *verifiedRunningStateGeneration = m_Computer->runningStateGeneration;
     }
 }
 

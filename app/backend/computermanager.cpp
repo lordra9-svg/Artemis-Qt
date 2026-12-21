@@ -82,9 +82,11 @@ private:
         } catch (...) {
             return false;
         }
+        const quint64 observationTimestamp = NvComputer::monotonicTimestamp();
 
         try {
             NvComputer newState(http, serverInfo);
+            newState.runningStateObservationTimestamp = observationTimestamp;
 
             // Ensure the machine that responded is the one we intended to contact
             if (m_Computer->uuid != newState.uuid) {
@@ -1462,26 +1464,34 @@ private:
             }
 
             quint64 verifiedGeneration = 0;
+            quint64 verifiedIdleTimestamp = 0;
             if (m_ExpectedAppId != 0) {
-                http.quitApp(&verifiedGeneration);
+                http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
             }
 
             // quitApp() verified that the host is no longer running the old
-            // app. Only clear the cached running ID if no poller observation
-            // installed a successor after that idle verification boundary.
+            // app. Treat a cached expected-ID observation timestamped at or
+            // before that idle boundary as a late pre-verification update;
+            // only observations after the boundary are successors.
             bool publishCompletion = false;
             failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
+                const bool expectedIdMatches = m_Computer->currentGameId == m_ExpectedAppId;
                 const bool generationMatches = m_ExpectedAppId == 0 ||
                         m_Computer->runningStateGeneration == verifiedGeneration;
-                if (m_Computer->currentGameId == m_ExpectedAppId && generationMatches) {
+                const bool preVerificationStale = m_ExpectedAppId != 0 &&
+                        expectedIdMatches &&
+                        (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp ||
+                         (m_Computer->runningStateObservationTimestamp == verifiedIdleTimestamp &&
+                          generationMatches));
+                if (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale)) {
                     m_Computer->currentGameId = 0;
                     publishCompletion = true;
                 } else if (m_Computer->currentGameId != 0 && m_Computer->pendingQuit) {
-                    // A successor app or same-ID new session was observed;
-                    // let that state stand and report the cancelled quit
-                    // attempt.
+                    // A successor app or same-ID new session was observed
+                    // after the idle verification; let that state stand and
+                    // report the cancelled quit attempt.
                     m_Computer->pendingQuit = false;
                     failQuit = true;
                 }

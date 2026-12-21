@@ -48,6 +48,10 @@ public:
     // host UUID; throws std::runtime_error for incomplete/malformed XML.
     static QString validateServerInfoDocument(const QString& serverInfo);
 
+    // Process-wide monotonic timestamp used to order poll observations
+    // against quit idle verification.
+    static quint64 monotonicTimestamp();
+
     void
     setRemoteAddress(QHostAddress);
 
@@ -118,6 +122,7 @@ public:
     uint16_t activeHttpsPort;
     int currentGameId;
     quint64 runningStateGeneration = 0;
+    quint64 runningStateObservationTimestamp = 0;
     QString gfeVersion;
     QString appVersion;
     QVector<NvDisplayMode> displayModes;

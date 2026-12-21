@@ -9,6 +9,7 @@
 #include <QNetworkProxy>
 #include <QXmlStreamReader>
 
+#include <chrono>
 #include <exception>
 #include <stdexcept>
 
@@ -472,6 +473,12 @@ QString NvComputer::validateServerInfoDocument(const QString& serverInfo)
     return parseServerInfoDocument(serverInfo).uniqueId;
 }
 
+quint64 NvComputer::monotonicTimestamp()
+{
+    return static_cast<quint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
 NvComputer::NvComputer(QSettings& settings)
 {
     this->name = settings.value(SER_NAME).toString();
@@ -665,6 +672,7 @@ void NvComputer::sortAppList()
 
 NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
 {
+    this->runningStateObservationTimestamp = NvComputer::monotonicTimestamp();
     const ParsedServerInfo parsedServerInfo = parseServerInfoDocument(serverInfo);
 
     this->serverCert = http.serverCert();
@@ -1544,6 +1552,7 @@ bool NvComputer::update(const NvComputer& that)
     // Every successful poll observation gets a new generation so a pending
     // quit cannot clear a same-ID successor observed after its check.
     ++this->runningStateGeneration;
+    this->runningStateObservationTimestamp = that.runningStateObservationTimestamp;
 
     // UUID may not change or we're talking to a new PC
     Q_ASSERT(this->uuid == that.uuid);
