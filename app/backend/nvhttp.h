@@ -117,6 +117,8 @@ public:
 
     explicit NvHTTP(NvComputer* computer);
 
+    // Throws std::runtime_error if the server state is missing, unrecognized,
+    // or a busy state lacks a valid current game ID.
     static
     int
     getCurrentGame(QString serverInfo);

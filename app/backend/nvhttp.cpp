@@ -124,14 +124,35 @@ NvHTTP::getCurrentGame(QString serverInfo)
     // has the semantics that its name would indicate. To contain the effects of this change as much
     // as possible, we'll force the current game to zero if the server isn't in a streaming session.
     QString serverState = getXmlString(serverInfo, "state");
-    if (serverState != nullptr && serverState.endsWith("_SERVER_BUSY"))
+    if (serverState.isNull() || serverState.trimmed().isEmpty())
     {
-        return getXmlString(serverInfo, "currentgame").toInt();
+        qWarning() << "Missing state field in server info";
+        throw std::runtime_error("Missing state field in server info");
     }
-    else
+
+    serverState = serverState.trimmed();
+    if (serverState.endsWith("_SERVER_BUSY"))
+    {
+        bool ok = false;
+        const int currentGameId = getXmlString(serverInfo, "currentgame").trimmed().toInt(&ok);
+        if (!ok || currentGameId <= 0)
+        {
+            qWarning() << "Invalid currentgame field in busy server info:" << currentGameId;
+            throw std::runtime_error("Invalid currentgame field in server info");
+        }
+        return currentGameId;
+    }
+
+    if (serverState == QString("MJOLNIR") ||
+            serverState.endsWith("_SERVER_IDLE") ||
+            serverState.endsWith("_SERVER_FREE") ||
+            serverState.endsWith("_SERVER_AVAILABLE"))
     {
         return 0;
     }
+
+    qWarning() << "Unrecognized state field in server info:" << serverState;
+    throw std::runtime_error("Unrecognized state field in server info");
 }
 
 QString

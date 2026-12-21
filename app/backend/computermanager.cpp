@@ -1459,6 +1459,12 @@ private:
                 m_Computer->pendingQuit = false;
             }
             emit quitAppFailed(e.toQString());
+        } catch (const std::exception& e) {
+            {
+                QWriteLocker lock(&m_Computer->lock);
+                m_Computer->pendingQuit = false;
+            }
+            emit quitAppFailed(QString::fromUtf8(e.what()));
         }
     }
 

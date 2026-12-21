@@ -370,8 +370,12 @@ bool AppModel::matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,
                 // catalog, but only if it did not move to another row.
                 compatible = uuidCounts.value(identity.uuid) == 0;
             }
-            // A different known UUID is a conflicting identity; an equal UUID
-            // would have matched above when unique.
+            else {
+                // The UUID fast path only runs when it is unique. A unique
+                // numeric ID can still identify the row when the UUID is
+                // duplicated, as long as the UUIDs are equal.
+                compatible = candidate.uuid == identity.uuid;
+            }
             if (compatible) {
                 matchIndex = i;
             }
