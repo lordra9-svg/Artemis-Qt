@@ -347,52 +347,50 @@ NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
     }
 }
 
+int
+NvHTTP::getVerifiedRunningApp(quint64* verifiedRunningStateGeneration,
+                             quint64* verifiedObservationTimestamp)
+{
+    if ((verifiedRunningStateGeneration != nullptr || verifiedObservationTimestamp != nullptr) &&
+            m_Computer == nullptr) {
+        throw std::runtime_error("Missing computer for quit verification boundary");
+    }
+
+    // Validate the full server-info document and host UUID just like the
+    // poller before returning the running app state and observation boundary.
+    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
+    const quint64 observationTimestamp = NvComputer::monotonicTimestamp();
+    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
+    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
+        qWarning() << "Running app verification failed: host UUID mismatch";
+        throw std::runtime_error("Server info host UUID mismatch");
+    }
+    const int runningAppId = getCurrentGame(serverInfo);
+    if (verifiedObservationTimestamp != nullptr) {
+        *verifiedObservationTimestamp = observationTimestamp;
+    }
+    if (verifiedRunningStateGeneration != nullptr) {
+        QReadLocker lock(&m_Computer->lock);
+        *verifiedRunningStateGeneration = m_Computer->runningStateGeneration;
+    }
+    return runningAppId;
+}
+
 bool
 NvHTTP::isRunningApp(int appId)
 {
     if (appId == 0) {
         return false;
     }
-
-    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
-    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
-    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
-        qWarning() << "Running app verification failed: host UUID mismatch";
-        throw std::runtime_error("Server info host UUID mismatch");
-    }
-    return getCurrentGame(serverInfo) == appId;
+    return getVerifiedRunningApp() == appId;
 }
 
 bool
 NvHTTP::isHostIdle(quint64* verifiedRunningStateGeneration,
                    quint64* verifiedIdleTimestamp)
 {
-    if ((verifiedRunningStateGeneration != nullptr || verifiedIdleTimestamp != nullptr) &&
-            m_Computer == nullptr) {
-        throw std::runtime_error("Missing computer for quit verification boundary");
-    }
-
-    // Validate the full server-info document and host UUID just like the
-    // poller before accepting idle. Record the monotonic idle-response
-    // boundary so stale pre-verification observations cannot overwrite it.
-    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
-    const quint64 idleTimestamp = NvComputer::monotonicTimestamp();
-    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
-    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
-        qWarning() << "Quit verification failed: host UUID mismatch";
-        throw std::runtime_error("Server info host UUID mismatch");
-    }
-    if (getCurrentGame(serverInfo) != 0) {
-        return false;
-    }
-    if (verifiedIdleTimestamp != nullptr) {
-        *verifiedIdleTimestamp = idleTimestamp;
-    }
-    if (verifiedRunningStateGeneration != nullptr) {
-        QReadLocker lock(&m_Computer->lock);
-        *verifiedRunningStateGeneration = m_Computer->runningStateGeneration;
-    }
-    return true;
+    return getVerifiedRunningApp(verifiedRunningStateGeneration,
+                                 verifiedIdleTimestamp) == 0;
 }
 
 QVector<NvDisplayMode>

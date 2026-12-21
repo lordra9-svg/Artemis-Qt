@@ -103,7 +103,7 @@ public:
         // Occurs when a computer is updated
         case Event::ComputerUpdated:
             if (m_State == StateSeekApp) {
-                if (m_FetchInFlight) {
+                if (m_AwaitingQuitCompletion || m_FetchInFlight) {
                     return;
                 }
 
@@ -227,16 +227,24 @@ public:
         // confirmation dialog
         case Event::AppQuitRequested:
             if (m_State == StateSeekApp) {
+                m_AwaitingQuitCompletion = true;
                 m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
             }
             break;
-        // Occurs when the previous app quit has been completed, handles quitting errors if any
-        // happened. ComputerUpdated event's handler handles session start when previous app has
-        // quit.
+        // Occurs when the previous app quit has been completed. Wait for this
+        // terminal result before launching instead of acting on intermediate
+        // published idle state while the quit worker is still pending.
         case Event::AppQuitCompleted:
-            if (m_State == StateSeekApp && !event.errorMessage.isEmpty()) {
-                setState(StateFailure);
-                emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+            if (m_State == StateSeekApp) {
+                if (!event.errorMessage.isEmpty()) {
+                    m_AwaitingQuitCompletion = false;
+                    setState(StateFailure);
+                    emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+                } else if (m_AwaitingQuitCompletion) {
+                    m_AwaitingQuitCompletion = false;
+                    Event updated(Event::ComputerUpdated);
+                    handleEvent(updated);
+                }
             }
             break;
         // Occurs when computer or app search timed out
@@ -334,6 +342,7 @@ public:
     NvApp m_SelectedApp;
     bool m_HasSelectedApp = false;
     bool m_SelectedFromDirectFetch = false;
+    bool m_AwaitingQuitCompletion = false;
     int m_QuitTargetAppId = 0;
     QTimer *m_TimeoutTimer;
 };

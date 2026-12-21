@@ -917,7 +917,6 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
                 emit dataChanged(createIndex(i, 0),
                                  createIndex(i, 0),
                                  QVector<int>() << RunningRole);
-                break;
             }
         }
 
@@ -928,7 +927,6 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
                     emit dataChanged(createIndex(i, 0),
                                      createIndex(i, 0),
                                      QVector<int>() << RunningRole);
-                    break;
                 }
             }
         }

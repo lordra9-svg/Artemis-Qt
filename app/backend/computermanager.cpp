@@ -1478,21 +1478,36 @@ private:
                 return;
             }
 
+            auto failWithoutCancel = [&]() {
+                {
+                    QWriteLocker lock(&m_Computer->lock);
+                    m_Computer->pendingQuit = false;
+                    m_Computer->quitVerificationInFlight = false;
+                }
+                emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
+            };
+
             quint64 verifiedGeneration = 0;
             quint64 verifiedIdleTimestamp = 0;
+
+            // Verify the live host app immediately before any host-wide
+            // cancel. Unverifiable or superseded states skip cancel entirely.
+            const int hostRunningAppId = http.getVerifiedRunningApp(&verifiedGeneration,
+                                                                    &verifiedIdleTimestamp);
             if (m_ExpectedAppId == 0 || needHostIdleCheck) {
                 // Cached-idle standalone quit and a positive target that is
                 // already cached idle must still contact the host so a new
                 // session started since discovery is not reported as quit.
-                if (!http.isHostIdle(&verifiedGeneration, &verifiedIdleTimestamp)) {
-                    {
-                        QWriteLocker lock(&m_Computer->lock);
-                        m_Computer->pendingQuit = false;
-                        m_Computer->quitVerificationInFlight = false;
-                    }
-                    emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
+                if (hostRunningAppId != 0) {
+                    failWithoutCancel();
                     return;
                 }
+            } else if (hostRunningAppId == 0) {
+                // Host already reports idle: treat the target as stopped
+                // without sending a host-wide cancel.
+            } else if (hostRunningAppId != m_ExpectedAppId) {
+                failWithoutCancel();
+                return;
             } else {
                 http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
             }
