@@ -251,6 +251,12 @@ public:
                     m_CompletedQuitRequestId = 0;
                     m_CompletedQuitError.clear();
                     m_QuitRequestId = m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
+                    if (m_QuitRequestId == 0) {
+                        m_AwaitingQuitCompletion = false;
+                        setState(StateFailure);
+                        emit q->failed(QObject::tr("Quitting app failed, reason: the host is being removed"));
+                        return;
+                    }
                 }
             }
             break;

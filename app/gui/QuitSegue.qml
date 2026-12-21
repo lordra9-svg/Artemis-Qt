@@ -50,7 +50,14 @@ Item {
         if (quitRunningAppFn) {
             requestId = 0
             requestId = quitRunningAppFn()
-            if (requestId !== 0 && quitResultFn) {
+            if (requestId === 0) {
+                errorDialog.text = qsTr("Unable to quit %1 because the quit request could not be started.").arg(appName)
+                errorDialog.open()
+                console.error(errorDialog.text)
+                stackView.pop()
+                return
+            }
+            if (quitResultFn) {
                 var result = quitResultFn(requestId)
                 if (result && result.completed) {
                     quitAppCompleted(requestId, result.hasError ? result.error : undefined)
