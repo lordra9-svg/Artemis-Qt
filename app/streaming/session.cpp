@@ -1398,15 +1398,31 @@ private:
             NvHTTP http(m_Session->m_Computer);
 
             bool hostOwnsLaunchedApp = false;
+            bool quitVerificationFailed = false;
+            QString quitWarning;
             try {
-                hostOwnsLaunchedApp = http.isRunningApp(m_Session->m_App.id);
-                if (!hostOwnsLaunchedApp) {
+                const int hostRunningAppId = http.getVerifiedRunningApp();
+                if (hostRunningAppId == 0) {
+                    qInfo() << "Host is already idle after session ended for" << m_Session->m_App.name;
+                } else if (hostRunningAppId != m_Session->m_App.id) {
+                    quitVerificationFailed = true;
+                    quitWarning = Session::tr("The host PC is now running a different application. %1 was not quit; please check the host PC.")
+                            .arg(m_Session->m_App.name);
                     qWarning() << "Skipping quit for" << m_Session->m_App.name
-                               << "because the host is idle or running a different app";
+                               << "because the host is running app" << hostRunningAppId;
+                } else {
+                    hostOwnsLaunchedApp = true;
                 }
             } catch (const std::exception& e) {
+                quitVerificationFailed = true;
+                quitWarning = Session::tr("Could not verify that %1 was stopped on the host PC: %2. Please check the host PC.")
+                        .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
                 qWarning() << "Skipping quit for" << m_Session->m_App.name
                            << "because the running app could not be verified:" << e.what();
+            }
+
+            if (quitVerificationFailed && !quitWarning.isEmpty()) {
+                emit m_Session->displayLaunchError(quitWarning);
             }
 
             // Logging is already done inside NvHTTP

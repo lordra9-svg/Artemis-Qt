@@ -229,6 +229,16 @@ bool AppModel::isRunningAppIdentity(int appId, QString appUuid, QString appName)
         return false;
     }
 
+    int runningIdMatches = 0;
+    for (const NvApp& app : m_Computer->appList) {
+        if (app.id == appId) {
+            runningIdMatches++;
+        }
+    }
+    if (runningIdMatches != 1) {
+        return false;
+    }
+
     NvApp selectedApp;
     selectedApp.id = appId;
     selectedApp.uuid = appUuid;
