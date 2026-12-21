@@ -48,6 +48,7 @@ Item {
 
         // Start the quit operation if requested
         if (quitRunningAppFn) {
+            requestId = 0
             requestId = quitRunningAppFn()
             if (requestId !== 0 && quitResultFn) {
                 var result = quitResultFn(requestId)

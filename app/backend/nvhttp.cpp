@@ -356,10 +356,19 @@ NvHTTP::getVerifiedRunningApp(quint64* verifiedRunningStateGeneration,
         throw std::runtime_error("Missing computer for quit verification boundary");
     }
 
+    // Capture the observation boundary before issuing the request so a newer
+    // poll observation received while this response is in flight is treated
+    // as newer than this verified result.
+    quint64 observationGeneration = 0;
+    if (verifiedRunningStateGeneration != nullptr) {
+        QReadLocker lock(&m_Computer->lock);
+        observationGeneration = m_Computer->runningStateGeneration;
+    }
+    const quint64 observationTimestamp = NvComputer::monotonicTimestamp();
+
     // Validate the full server-info document and host UUID just like the
     // poller before returning the running app state and observation boundary.
     const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
-    const quint64 observationTimestamp = NvComputer::monotonicTimestamp();
     const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
     if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
         qWarning() << "Running app verification failed: host UUID mismatch";
@@ -370,8 +379,7 @@ NvHTTP::getVerifiedRunningApp(quint64* verifiedRunningStateGeneration,
         *verifiedObservationTimestamp = observationTimestamp;
     }
     if (verifiedRunningStateGeneration != nullptr) {
-        QReadLocker lock(&m_Computer->lock);
-        *verifiedRunningStateGeneration = m_Computer->runningStateGeneration;
+        *verifiedRunningStateGeneration = observationGeneration;
     }
     return runningAppId;
 }

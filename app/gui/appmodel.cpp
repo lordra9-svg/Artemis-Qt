@@ -280,7 +280,7 @@ int AppModel::getDirectLaunchAppIndex()
     // incomplete catalog is displayed. Only an authoritative complete catalog
     // may select an automatic launch target.
     bool appListComplete = false;
-    m_Computer->snapshotAppList(&appListComplete);
+    const QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete);
     if (!appListComplete) {
         for (int i = 0; i < m_VisibleApps.count(); i++) {
             if (m_VisibleApps[i].directLaunch) {
@@ -293,6 +293,12 @@ int AppModel::getDirectLaunchAppIndex()
         return -1;
     }
     if (!m_AllAppsComplete) {
+        return -1;
+    }
+    if (appList != m_AllApps) {
+        // The complete backend catalog is newer than the displayed rows.
+        // Defer until handleComputerStateChanged adopts it and notify retry.
+        m_DirectLaunchPending = true;
         return -1;
     }
 
