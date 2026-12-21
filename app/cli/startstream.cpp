@@ -195,8 +195,8 @@ public:
                     if (!m_HasSelectedApp) {
                         m_SelectedApp = app;
                         m_HasSelectedApp = true;
-                        m_SelectedFromDirectFetch = explicitlyFetched;
                     }
+                    m_SelectedFromDirectFetch = explicitlyFetched;
                     m_TimeoutTimer->stop();
                     const int runningAppId = getCurrentGameId();
                     const bool selectedIsRunning = runningAppId != 0 && runningAppId == app.id;

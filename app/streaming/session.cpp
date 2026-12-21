@@ -1743,6 +1743,10 @@ bool Session::startConnectionAsync()
             emit displayLaunchError(tr("The selected application changed before the session could start. Please try again."));
             return false;
         }
+        if (m_Resume && idMatches != 1) {
+            emit displayLaunchError(tr("The running application could not be identified unambiguously before the session could start. Please try again."));
+            return false;
+        }
     }
     const int expectedRunningAppId = m_Resume ? m_App.id : 0;
     if (runningAppId != expectedRunningAppId) {
