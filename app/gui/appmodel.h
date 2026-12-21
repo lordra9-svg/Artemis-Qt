@@ -30,7 +30,7 @@ public:
     // Must be called before any QAbstractListModel functions
     Q_INVOKABLE void initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames);
 
-    Q_INVOKABLE Session* createSessionForApp(int appIndex);
+    Q_INVOKABLE Session* createSessionForApp(int appIndex, bool automaticDirectLaunch = false);
 
     Q_INVOKABLE Session* createSessionForAppIdentity(int appId, QString appUuid, QString appName);
 
@@ -78,7 +78,8 @@ private:
 
     bool updateAppList(QVector<NvApp> newList, bool appListComplete);
 
-    Session* createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp = false);
+    Session* createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp = false,
+                                   bool* catalogSnapshotMismatch = nullptr);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 

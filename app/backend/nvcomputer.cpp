@@ -677,7 +677,8 @@ QVector<NvApp> NvComputer::snapshotAppList(bool* complete) const
     return appList;
 }
 
-QVector<NvApp> NvComputer::snapshotAppList(bool* complete, int* runningAppId) const
+QVector<NvApp> NvComputer::snapshotAppList(bool* complete, int* runningAppId,
+                                         quint64* catalogGenerationOut) const
 {
     QReadLocker readLocker(&lock);
     if (complete != nullptr) {
@@ -685,6 +686,9 @@ QVector<NvApp> NvComputer::snapshotAppList(bool* complete, int* runningAppId) co
     }
     if (runningAppId != nullptr) {
         *runningAppId = currentGameId;
+    }
+    if (catalogGenerationOut != nullptr) {
+        *catalogGenerationOut = catalogGeneration;
     }
     return appList;
 }
@@ -1527,6 +1531,9 @@ bool NvComputer::updateAppList(QVector<NvApp> newAppList, bool catalogComplete) 
             oldRetainedAppPreferences != retainedAppPreferences ||
             oldAppListComplete != catalogComplete;
 
+    if (appListChanged || oldAppListComplete != catalogComplete) {
+        ++catalogGeneration;
+    }
     if (appListChanged) {
         appList = newAppList;
         sortAppList();

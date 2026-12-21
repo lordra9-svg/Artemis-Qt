@@ -108,7 +108,8 @@ class Session : public QObject
 
 public:
     explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr,
-                     bool resume = false, bool requireCompleteCatalog = true);
+                     bool resume = false, bool requireCompleteCatalog = true,
+                     quint64 directFetchCatalogGeneration = 0);
 
     // NB: This may not get destroyed for a long time! Don't put any cleanup here.
     // Use Session::exec() or DeferredSessionCleanupTask instead.
@@ -283,6 +284,7 @@ private:
     NvApp m_App;
     bool m_Resume;
     bool m_RequireCompleteCatalog;
+    quint64 m_DirectFetchCatalogGeneration;
     SDL_Window* m_Window;
     IVideoDecoder* m_VideoDecoder;
     SDL_SpinLock m_DecoderLock;

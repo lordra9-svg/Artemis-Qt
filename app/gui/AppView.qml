@@ -240,7 +240,7 @@ CenteredGridView {
                 return true
             }
 
-            var session = appModel.createSessionForApp(index)
+            var session = appModel.createSessionForApp(index, !quitExistingApp)
             if (!session) {
                 preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the app list could not be verified. Please try again later.").arg(model.name)
                 preferenceRejectedDialog.open()

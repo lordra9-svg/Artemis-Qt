@@ -197,6 +197,11 @@ public:
                         m_HasSelectedApp = true;
                     }
                     m_SelectedFromDirectFetch = explicitlyFetched;
+                    if (explicitlyFetched) {
+                        bool snapshotComplete = false;
+                        m_Computer->snapshotAppList(&snapshotComplete, nullptr,
+                                                    &m_SelectedCatalogGeneration);
+                    }
                     m_TimeoutTimer->stop();
                     const int runningAppId = getCurrentGameId();
                     const bool selectedIsRunning = runningAppId != 0 && runningAppId == app.id;
@@ -208,7 +213,8 @@ public:
                     if (runningAppId == 0 || selectedIsRunning) {
                         setState(StateStartSession);
                         session = new Session(m_Computer, app, m_Preferences, selectedIsRunning,
-                                              !m_SelectedFromDirectFetch);
+                                              !m_SelectedFromDirectFetch,
+                                              m_SelectedFromDirectFetch ? m_SelectedCatalogGeneration : 0);
                         emit q->sessionCreated(app.name, session);
                     } else {
                         const int runningIndex = getUniqueAppIndexForId(appList, runningAppId);
@@ -299,7 +305,8 @@ public:
         m_TimeoutTimer->stop();
         setState(StateStartSession);
         Session* session = new Session(m_Computer, app, m_Preferences, false,
-                                       !m_SelectedFromDirectFetch);
+                                       !m_SelectedFromDirectFetch,
+                                       m_SelectedFromDirectFetch ? m_SelectedCatalogGeneration : 0);
         emit q->sessionCreated(app.name, session);
     }
 
@@ -384,6 +391,7 @@ public:
     NvApp m_SelectedApp;
     bool m_HasSelectedApp = false;
     bool m_SelectedFromDirectFetch = false;
+    quint64 m_SelectedCatalogGeneration = 0;
     bool m_AwaitingQuitCompletion = false;
     int m_QuitTargetAppId = 0;
     int m_QuitRequestId = 0;

@@ -601,13 +601,15 @@ bool Session::populateDecoderProperties(SDL_Window* window)
 }
 
 Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences,
-                 bool resume, bool requireCompleteCatalog)
+                 bool resume, bool requireCompleteCatalog,
+                 quint64 directFetchCatalogGeneration)
     : m_Preferences(preferences ? preferences : StreamingPreferences::get()),
       m_IsFullScreen(m_Preferences->windowMode != StreamingPreferences::WM_WINDOWED || !WMUtils::isRunningDesktopEnvironment()),
       m_Computer(computer),
       m_App(app),
       m_Resume(resume),
       m_RequireCompleteCatalog(requireCompleteCatalog),
+      m_DirectFetchCatalogGeneration(directFetchCatalogGeneration),
       m_Window(nullptr),
       m_VideoDecoder(nullptr),
       m_DecoderLock(0),
@@ -1747,9 +1749,18 @@ bool Session::startConnectionAsync()
     // still match.
     bool appListComplete = true;
     int runningAppId = 0;
-    const QVector<NvApp> backendApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId);
+    quint64 catalogGeneration = 0;
+    const QVector<NvApp> backendApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId,
+                                                                  &catalogGeneration);
     if (m_RequireCompleteCatalog && !appListComplete) {
         emit displayLaunchError(tr("The app list could not be verified before the session could start. Please try again."));
+        return false;
+    }
+    if (!m_RequireCompleteCatalog && !appListComplete &&
+            catalogGeneration != m_DirectFetchCatalogGeneration) {
+        // The shared catalog changed authority/state after the independent
+        // direct fetch selection; refuse rather than launching unrevalidated.
+        emit displayLaunchError(tr("The app list changed before the session could start. Please try again."));
         return false;
     }
     if (appListComplete) {

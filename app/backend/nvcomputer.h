@@ -95,7 +95,8 @@ public:
     // Returns the app catalog, completeness flag, and running app ID from one
     // consistent lock acquisition.
     QVector<NvApp>
-    snapshotAppList(bool* complete, int* runningAppId) const;
+    snapshotAppList(bool* complete, int* runningAppId,
+                    quint64* catalogGeneration = nullptr) const;
 
     bool
     setRetainedDirectLaunchPreference(int appId, const QString& appUuid, bool directLaunch, bool liveAppPresent);
@@ -126,6 +127,7 @@ public:
     quint64 runningStateGeneration = 0;
     quint64 runningStateObservationTimestamp = 0;
     quint64 verifiedIdleTimestamp = 0;
+    quint64 catalogGeneration = 0;
     QString gfeVersion;
     QString appVersion;
     QVector<NvDisplayMode> displayModes;

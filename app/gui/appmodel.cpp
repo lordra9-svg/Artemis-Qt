@@ -128,7 +128,8 @@ QString AppModel::getRunningAppUuid()
     return QString();
 }
 
-Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp)
+Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp,
+                                          bool* catalogSnapshotMismatch)
 {
     // Authorize the launch against one locked backend snapshot rather than
     // the model's cached completeness flag, which may not have processed the
@@ -136,6 +137,9 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
     bool appListComplete = false;
     int runningAppId = 0;
     const QVector<NvApp> liveApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId);
+    if (catalogSnapshotMismatch != nullptr) {
+        *catalogSnapshotMismatch = !appListComplete || liveApps != m_AllApps;
+    }
     if (!appListComplete) {
         qWarning() << "Refusing to create a session from an unverified app catalog";
         return nullptr;
@@ -183,14 +187,22 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
     return new Session(m_Computer, app, nullptr, resume, true);
 }
 
-Session* AppModel::createSessionForApp(int appIndex)
+Session* AppModel::createSessionForApp(int appIndex, bool automaticDirectLaunch)
 {
     if (appIndex < 0 || appIndex >= m_VisibleApps.count()) {
         qWarning() << "Invalid app index for session creation:" << appIndex;
         return nullptr;
     }
 
-    return createVerifiedSession(m_VisibleApps.at(appIndex));
+    bool catalogSnapshotMismatch = false;
+    Session* session = createVerifiedSession(m_VisibleApps.at(appIndex), false,
+                                             &catalogSnapshotMismatch);
+    if (!session && automaticDirectLaunch && catalogSnapshotMismatch) {
+        // The model has not adopted a newer complete catalog yet. Retry auto
+        // Direct Launch once handleComputerStateChanged adopts it.
+        m_DirectLaunchPending = true;
+    }
+    return session;
 }
 
 Session* AppModel::createSessionForAppIdentity(int appId, QString appUuid, QString appName)
