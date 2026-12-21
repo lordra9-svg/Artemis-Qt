@@ -275,12 +275,18 @@ private slots:
 
     void handleQuitAppFailed(int requestId, NvComputer* computer, QString error);
 
+    void handleQuitTaskFinished(NvComputer* computer);
+
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
 private:
     void saveHosts();
 
     void saveHost(NvComputer* computer);
+
+    bool isKnownHost(NvComputer* computer);
+
+    void maybeDeleteDeferredHost(NvComputer* computer);
 
     QHostAddress getBestGlobalAddressV6(QVector<QHostAddress>& addresses);
 

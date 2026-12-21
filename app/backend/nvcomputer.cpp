@@ -578,6 +578,9 @@ NvComputer::NvComputer(QSettings& settings)
     this->serverCodecModeSupport = 0;
     this->pendingQuit = false;
     this->pendingQuitRequestId = 0;
+    this->activeQuitTasks = 0;
+    this->deleteRequested = false;
+    this->deleteScheduled = false;
     this->gpuModel = nullptr;
     this->isSupportedServerVersion = true;
     this->externalPort = this->remoteAddress.port();
@@ -799,6 +802,9 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     this->pendingQuit = false;
     this->pendingQuitRequestId = 0;
     this->quitVerificationInFlight = false;
+    this->activeQuitTasks = 0;
+    this->deleteRequested = false;
+    this->deleteScheduled = false;
     this->isSupportedServerVersion = CompatFetcher::isGfeVersionSupported(this->gfeVersion);
     
     // Parse server commands (Apollo/Sunshine servers only)

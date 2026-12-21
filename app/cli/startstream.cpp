@@ -108,7 +108,10 @@ public:
                 }
 
                 bool appListComplete = false;
-                QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete);
+                quint64 catalogGeneration = 0;
+                QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete, nullptr,
+                                                                     &catalogGeneration);
+                const quint64 fetchBaselineGeneration = catalogGeneration;
                 bool explicitlyFetched = false;
 
                 if (appListComplete && !appList.isEmpty() &&
@@ -163,6 +166,17 @@ public:
                         emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC"));
                         return;
                     }
+
+                    bool currentCatalogComplete = false;
+                    quint64 currentCatalogGeneration = 0;
+                    m_Computer->snapshotAppList(&currentCatalogComplete, nullptr,
+                                                &currentCatalogGeneration);
+                    if (currentCatalogGeneration != fetchBaselineGeneration) {
+                        // The shared catalog changed while fetching; wait for
+                        // a fresh notification instead of adopting a newer
+                        // generation as the direct-fetch baseline.
+                        return;
+                    }
                     explicitlyFetched = true;
                 }
 
@@ -198,9 +212,7 @@ public:
                     }
                     m_SelectedFromDirectFetch = explicitlyFetched;
                     if (explicitlyFetched) {
-                        bool snapshotComplete = false;
-                        m_Computer->snapshotAppList(&snapshotComplete, nullptr,
-                                                    &m_SelectedCatalogGeneration);
+                        m_SelectedCatalogGeneration = fetchBaselineGeneration;
                     }
                     m_TimeoutTimer->stop();
                     const int runningAppId = getCurrentGameId();
@@ -233,11 +245,13 @@ public:
         // confirmation dialog
         case Event::AppQuitRequested:
             if (m_State == StateSeekApp) {
-                m_AwaitingQuitCompletion = true;
-                m_QuitRequestCompleted = false;
-                m_CompletedQuitRequestId = 0;
-                m_CompletedQuitError.clear();
-                m_QuitRequestId = m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
+                if (!m_AwaitingQuitCompletion) {
+                    m_AwaitingQuitCompletion = true;
+                    m_QuitRequestCompleted = false;
+                    m_CompletedQuitRequestId = 0;
+                    m_CompletedQuitError.clear();
+                    m_QuitRequestId = m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
+                }
             }
             break;
         // Occurs when the previous app quit has been completed. Wait for this

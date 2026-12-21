@@ -136,7 +136,7 @@ NvHTTP::getCurrentGame(QString serverInfo)
     {
         bool ok = false;
         const int currentGameId = getXmlString(serverInfo, "currentgame").trimmed().toInt(&ok);
-        if (!ok || currentGameId <= 0)
+        if (!ok || currentGameId == 0)
         {
             qWarning() << "Invalid currentgame field in busy server info:" << currentGameId;
             throw std::runtime_error("Invalid currentgame field in server info");

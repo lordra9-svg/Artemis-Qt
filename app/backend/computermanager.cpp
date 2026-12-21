@@ -568,6 +568,9 @@ void ComputerManager::saveHost(NvComputer *computer)
 
 void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 {
+    if (!isKnownHost(computer)) {
+        return;
+    }
     emit computerStateChanged(computer);
 
     bool completed = false;
@@ -588,27 +591,41 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 
     // Save updates to this host
     saveHost(computer);
+
+    if (completed) {
+        maybeDeleteDeferredHost(computer);
+    }
 }
 
 void ComputerManager::handleQuitAppSucceeded(int requestId, NvComputer* computer)
 {
+    if (!isKnownHost(computer)) {
+        return;
+    }
     bool reportSuccess = false;
     bool reportSuperseded = false;
+    bool stale = false;
     {
         QWriteLocker lock(&computer->lock);
         if (!computer->pendingQuit || computer->pendingQuitRequestId != requestId) {
             // A newer request superseded this worker; it was already settled.
-            return;
-        }
-        computer->quitVerificationInFlight = false;
-        computer->pendingQuit = false;
-        computer->pendingQuitRequestId = 0;
-        if (computer->currentGameId == 0) {
-            reportSuccess = true;
+            stale = true;
         }
         else {
-            reportSuperseded = true;
+            computer->quitVerificationInFlight = false;
+            computer->pendingQuit = false;
+            computer->pendingQuitRequestId = 0;
+            if (computer->currentGameId == 0) {
+                reportSuccess = true;
+            }
+            else {
+                reportSuperseded = true;
+            }
         }
+    }
+    if (stale) {
+        maybeDeleteDeferredHost(computer);
+        return;
     }
 
     // Emit state updates first, then exactly one terminal quit result.
@@ -620,25 +637,62 @@ void ComputerManager::handleQuitAppSucceeded(int requestId, NvComputer* computer
     else if (reportSuperseded) {
         emit quitAppCompleted(requestId, QVariant(tr("The running application changed before it could be quit. Please try again.")));
     }
+    maybeDeleteDeferredHost(computer);
 }
 
 void ComputerManager::handleQuitAppFailed(int requestId, NvComputer* computer, QString error)
 {
+    if (!isKnownHost(computer)) {
+        return;
+    }
     bool reportFailure = false;
+    bool stale = false;
     {
         QWriteLocker lock(&computer->lock);
         if (!computer->pendingQuit || computer->pendingQuitRequestId != requestId) {
             // A newer request superseded this worker; it was already settled.
-            return;
+            stale = true;
         }
-        computer->pendingQuit = false;
-        computer->pendingQuitRequestId = 0;
-        computer->quitVerificationInFlight = false;
-        reportFailure = true;
+        else {
+            computer->pendingQuit = false;
+            computer->pendingQuitRequestId = 0;
+            computer->quitVerificationInFlight = false;
+            reportFailure = true;
+        }
+    }
+    if (stale) {
+        maybeDeleteDeferredHost(computer);
+        return;
     }
     if (reportFailure) {
         emit quitAppCompleted(requestId, QVariant(error));
     }
+    maybeDeleteDeferredHost(computer);
+}
+
+void ComputerManager::handleQuitTaskFinished(NvComputer* computer)
+{
+    if (!isKnownHost(computer)) {
+        return;
+    }
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->activeQuitTasks > 0) {
+            --computer->activeQuitTasks;
+        }
+    }
+    maybeDeleteDeferredHost(computer);
+}
+
+bool ComputerManager::isKnownHost(NvComputer* computer)
+{
+    QReadLocker lock(&m_Lock);
+    for (NvComputer* host : m_KnownHosts) {
+        if (host == computer) {
+            return true;
+        }
+    }
+    return false;
 }
 
 QVector<NvComputer*> ComputerManager::getComputers()
@@ -733,11 +787,50 @@ private:
     ComputerManager* m_ComputerManager;
 };
 
+void ComputerManager::maybeDeleteDeferredHost(NvComputer* computer)
+{
+    if (!isKnownHost(computer)) {
+        return;
+    }
+
+    bool shouldSchedule = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->deleteRequested && !computer->deleteScheduled &&
+                computer->activeQuitTasks == 0 &&
+                !computer->pendingQuit &&
+                !computer->quitVerificationInFlight &&
+                computer->pendingQuitRequestId == 0) {
+            computer->deleteScheduled = true;
+            shouldSchedule = true;
+        }
+    }
+    if (shouldSchedule) {
+        QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    }
+}
+
 void ComputerManager::deleteHost(NvComputer* computer)
 {
-    // Punt to a worker thread to avoid stalling the
-    // UI while waiting for the polling thread to die
-    QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    bool shouldSchedule = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        computer->deleteRequested = true;
+        if (!computer->deleteScheduled &&
+                computer->activeQuitTasks == 0 &&
+                !computer->pendingQuit &&
+                !computer->quitVerificationInFlight &&
+                computer->pendingQuitRequestId == 0) {
+            computer->deleteScheduled = true;
+            shouldSchedule = true;
+        }
+    }
+
+    if (shouldSchedule) {
+        // Punt to a worker thread to avoid stalling the
+        // UI while waiting for the polling thread to die
+        QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    }
 }
 
 void ComputerManager::renameHost(NvComputer* computer, QString name)
@@ -1465,15 +1558,25 @@ public:
                 computerManager, &ComputerManager::handleQuitAppFailed);
         connect(this, &PendingQuitTask::quitAppSucceeded,
                 computerManager, &ComputerManager::handleQuitAppSucceeded);
+        connect(this, &PendingQuitTask::quitTaskFinished,
+                computerManager, &ComputerManager::handleQuitTaskFinished);
     }
 
 signals:
     void quitAppFailed(int requestId, NvComputer* computer, QString error);
     void quitAppSucceeded(int requestId, NvComputer* computer);
+    void quitTaskFinished(NvComputer* computer);
 
 private:
     void run()
     {
+        struct FinishNotifier {
+            PendingQuitTask* task;
+            ~FinishNotifier() {
+                emit task->quitTaskFinished(task->m_Computer);
+            }
+        } finishNotifier{this};
+
         NvHTTP http(m_Computer);
         auto reportFailure = [&](const QString& message) {
             emit quitAppFailed(m_RequestId, m_Computer, message);
@@ -1616,6 +1719,9 @@ int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
     int requestId;
     {
         QWriteLocker lock(&computer->lock);
+        if (computer->deleteRequested || computer->deleteScheduled) {
+            return 0;
+        }
         if (computer->pendingQuit && computer->pendingQuitRequestId != 0) {
             previousRequestId = computer->pendingQuitRequestId;
         }
@@ -1623,6 +1729,7 @@ int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
         computer->pendingQuit = true;
         computer->pendingQuitRequestId = requestId;
         computer->quitVerificationInFlight = true;
+        ++computer->activeQuitTasks;
     }
 
     PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId, requestId);

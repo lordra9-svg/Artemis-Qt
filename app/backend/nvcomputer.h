@@ -32,6 +32,9 @@ private:
     bool pendingQuit;
     int pendingQuitRequestId = 0;
     bool quitVerificationInFlight = false;
+    int activeQuitTasks = 0;
+    bool deleteRequested = false;
+    bool deleteScheduled = false;
 
 public:
     NvComputer() = default;
