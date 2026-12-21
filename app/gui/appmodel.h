@@ -96,4 +96,5 @@ private:
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
     bool m_AllAppsComplete = false;
+    bool m_DirectLaunchPending = false;
 };

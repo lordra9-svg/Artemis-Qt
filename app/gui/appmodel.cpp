@@ -269,13 +269,20 @@ int AppModel::getDirectLaunchAppIndex()
     // Cached rows may still carry directLaunch flags while a filtered or
     // incomplete catalog is displayed. Only an authoritative complete catalog
     // may select an automatic launch target.
-    if (!m_AllAppsComplete) {
-        return -1;
-    }
-
     bool appListComplete = false;
     m_Computer->snapshotAppList(&appListComplete);
     if (!appListComplete) {
+        for (int i = 0; i < m_VisibleApps.count(); i++) {
+            if (m_VisibleApps[i].directLaunch) {
+                // Backend verification may already be complete again before
+                // the model processes the incomplete notification.
+                m_DirectLaunchPending = true;
+                break;
+            }
+        }
+        return -1;
+    }
+    if (!m_AllAppsComplete) {
         return -1;
     }
 
@@ -930,7 +937,8 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
         m_CurrentGameId = runningAppId;
     }
 
-    if (verificationCompleted) {
+    if (verificationCompleted || (m_DirectLaunchPending && appListComplete)) {
+        m_DirectLaunchPending = false;
         emit appListVerificationCompleted();
     }
 }

@@ -171,6 +171,12 @@ public:
 
     // Verifies the host is idle using a fully validated server-info response
     // and returns the idle boundary timestamp/generation.
+    // Validates server-info/UUID and returns whether the host currently
+    // reports the expected running numeric app ID. Same-ID successors cannot
+    // be distinguished because host server-info only exposes currentgame.
+    bool
+    isRunningApp(int appId);
+
     bool
     isHostIdle(quint64* verifiedRunningStateGeneration = nullptr,
                quint64* verifiedIdleTimestamp = nullptr);

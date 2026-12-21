@@ -209,6 +209,12 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
                 if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
                     continue;
                 }
+                if (appUuid.isEmpty() && !retained[j].uuid.isEmpty() &&
+                        appUuidCounts.value(retained[j].uuid) > 0) {
+                    // The retained UUID still exists on another live row, so
+                    // this UUID-less row cannot claim its numeric-ID fallback.
+                    continue;
+                }
                 applyAppToPref(i, j);
                 break;
             }
@@ -335,6 +341,12 @@ void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps,
         for (int j = 0; j < retained.size(); j++) {
             if (!matchedPref[j] && retained[j].id == id) {
                 if (!appUuid.isEmpty() && !retained[j].uuid.isEmpty() && appUuid != retained[j].uuid) {
+                    continue;
+                }
+                if (appUuid.isEmpty() && !retained[j].uuid.isEmpty() &&
+                        appUuidCounts.value(retained[j].uuid) > 0) {
+                    // The retained UUID still exists on another live row, so
+                    // this UUID-less row cannot claim its numeric-ID fallback.
                     continue;
                 }
                 apps[i].hidden = retained[j].hidden;

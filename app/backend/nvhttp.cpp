@@ -348,6 +348,22 @@ NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
 }
 
 bool
+NvHTTP::isRunningApp(int appId)
+{
+    if (appId == 0) {
+        return false;
+    }
+
+    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
+    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
+    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
+        qWarning() << "Running app verification failed: host UUID mismatch";
+        throw std::runtime_error("Server info host UUID mismatch");
+    }
+    return getCurrentGame(serverInfo) == appId;
+}
+
+bool
 NvHTTP::isHostIdle(quint64* verifiedRunningStateGeneration,
                    quint64* verifiedIdleTimestamp)
 {

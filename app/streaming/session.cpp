@@ -1391,16 +1391,32 @@ private:
         // Finish cleanup of the connection state
         LiStopConnection();
 
-        // Perform a best-effort app quit
+        // Perform a best-effort app quit, but only if the host still owns
+        // this session's launched app. Same-ID successors cannot be
+        // distinguished because server-info only exposes currentgame.
         if (shouldQuit) {
             NvHTTP http(m_Session->m_Computer);
 
-            // Logging is already done inside NvHTTP
+            bool hostOwnsLaunchedApp = false;
             try {
-                http.quitApp();
-            } catch (const GfeHttpResponseException&) {
-            } catch (const QtNetworkReplyException&) {
-            } catch (const std::exception&) {
+                hostOwnsLaunchedApp = http.isRunningApp(m_Session->m_App.id);
+                if (!hostOwnsLaunchedApp) {
+                    qWarning() << "Skipping quit for" << m_Session->m_App.name
+                               << "because the host is idle or running a different app";
+                }
+            } catch (const std::exception& e) {
+                qWarning() << "Skipping quit for" << m_Session->m_App.name
+                           << "because the running app could not be verified:" << e.what();
+            }
+
+            // Logging is already done inside NvHTTP
+            if (hostOwnsLaunchedApp) {
+                try {
+                    http.quitApp();
+                } catch (const GfeHttpResponseException&) {
+                } catch (const QtNetworkReplyException&) {
+                } catch (const std::exception&) {
+                }
             }
 
             // Exit the entire program if requested
