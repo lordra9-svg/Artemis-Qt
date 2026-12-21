@@ -574,8 +574,8 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
     int requestId = 0;
     {
         QWriteLocker lock(&computer->lock);
-        if (computer->pendingQuit && !computer->quitVerificationInFlight &&
-                computer->currentGameId == 0) {
+        if (computer->pendingQuit && computer->pendingQuitRequestId != 0 &&
+                !computer->quitVerificationInFlight && computer->currentGameId == 0) {
             requestId = computer->pendingQuitRequestId;
             computer->pendingQuit = false;
             computer->pendingQuitRequestId = 0;
@@ -596,17 +596,18 @@ void ComputerManager::handleQuitAppSucceeded(int requestId, NvComputer* computer
     bool reportSuperseded = false;
     {
         QWriteLocker lock(&computer->lock);
+        if (!computer->pendingQuit || computer->pendingQuitRequestId != requestId) {
+            // A newer request superseded this worker; it was already settled.
+            return;
+        }
         computer->quitVerificationInFlight = false;
-        if (computer->pendingQuit) {
-            if (computer->currentGameId == 0) {
-                computer->pendingQuit = false;
-                reportSuccess = true;
-            }
-            else {
-                computer->pendingQuit = false;
-                reportSuperseded = true;
-            }
-            computer->pendingQuitRequestId = 0;
+        computer->pendingQuit = false;
+        computer->pendingQuitRequestId = 0;
+        if (computer->currentGameId == 0) {
+            reportSuccess = true;
+        }
+        else {
+            reportSuperseded = true;
         }
     }
 
@@ -621,9 +622,23 @@ void ComputerManager::handleQuitAppSucceeded(int requestId, NvComputer* computer
     }
 }
 
-void ComputerManager::handleQuitAppFailed(int requestId, QString error)
+void ComputerManager::handleQuitAppFailed(int requestId, NvComputer* computer, QString error)
 {
-    emit quitAppCompleted(requestId, QVariant(error));
+    bool reportFailure = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (!computer->pendingQuit || computer->pendingQuitRequestId != requestId) {
+            // A newer request superseded this worker; it was already settled.
+            return;
+        }
+        computer->pendingQuit = false;
+        computer->pendingQuitRequestId = 0;
+        computer->quitVerificationInFlight = false;
+        reportFailure = true;
+    }
+    if (reportFailure) {
+        emit quitAppCompleted(requestId, QVariant(error));
+    }
 }
 
 QVector<NvComputer*> ComputerManager::getComputers()
@@ -1453,7 +1468,7 @@ public:
     }
 
 signals:
-    void quitAppFailed(int requestId, QString error);
+    void quitAppFailed(int requestId, NvComputer* computer, QString error);
     void quitAppSucceeded(int requestId, NvComputer* computer);
 
 private:
@@ -1461,7 +1476,12 @@ private:
     {
         NvHTTP http(m_Computer);
         auto reportFailure = [&](const QString& message) {
-            emit quitAppFailed(m_RequestId, message);
+            emit quitAppFailed(m_RequestId, m_Computer, message);
+        };
+        auto ownsPendingRequest = [&]() {
+            QReadLocker lock(&m_Computer->lock);
+            return m_Computer->pendingQuit &&
+                    m_Computer->pendingQuitRequestId == m_RequestId;
         };
 
         try {
@@ -1472,6 +1492,12 @@ private:
             bool failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
+                if (!m_Computer->pendingQuit ||
+                        m_Computer->pendingQuitRequestId != m_RequestId) {
+                    // Superseded by a newer quit request; that requester has
+                    // already settled this older request.
+                    return;
+                }
                 if (m_Computer->currentGameId == m_ExpectedAppId) {
                     expectedMatches = true;
                 } else if (m_ExpectedAppId != 0 && m_Computer->currentGameId == 0) {
@@ -1479,8 +1505,6 @@ private:
                     // Verify the host is still idle without sending cancel.
                     needHostIdleCheck = true;
                 } else {
-                    m_Computer->pendingQuit = false;
-                    m_Computer->quitVerificationInFlight = false;
                     failQuit = true;
                 }
             }
@@ -1492,11 +1516,6 @@ private:
             }
 
             auto failWithoutCancel = [&]() {
-                {
-                    QWriteLocker lock(&m_Computer->lock);
-                    m_Computer->pendingQuit = false;
-                    m_Computer->quitVerificationInFlight = false;
-                }
                 reportFailure(tr("The running application changed before it could be quit. Please try again."));
             };
 
@@ -1522,6 +1541,9 @@ private:
                 failWithoutCancel();
                 return;
             } else {
+                if (!ownsPendingRequest()) {
+                    return;
+                }
                 http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
             }
 
@@ -1533,6 +1555,10 @@ private:
             failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
+                if (!m_Computer->pendingQuit ||
+                        m_Computer->pendingQuitRequestId != m_RequestId) {
+                    return;
+                }
                 const bool cachedIdle = m_Computer->currentGameId == 0;
                 const bool expectedIdMatches = m_Computer->currentGameId == m_ExpectedAppId;
                 const bool generationMatches = m_ExpectedAppId == 0 ||
@@ -1555,11 +1581,7 @@ private:
                     // A successor app or same-ID new session was observed
                     // after the idle verification; let that state stand and
                     // report the cancelled quit attempt.
-                    m_Computer->pendingQuit = false;
                     failQuit = true;
-                }
-                if (!publishCompletion) {
-                    m_Computer->quitVerificationInFlight = false;
                 }
             }
             if (publishCompletion) {
@@ -1568,11 +1590,6 @@ private:
                 reportFailure(tr("The running application changed before it could be quit. Please try again."));
             }
         } catch (const GfeHttpResponseException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
-                m_Computer->quitVerificationInFlight = false;
-            }
             if (e.getStatusCode() == 599) {
                 // 599 is a special code we make a custom message for
                 reportFailure(tr("The running game wasn't started by this PC. "
@@ -1582,18 +1599,8 @@ private:
                 reportFailure(e.toQString());
             }
         } catch (const QtNetworkReplyException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
-                m_Computer->quitVerificationInFlight = false;
-            }
             reportFailure(e.toQString());
         } catch (const std::exception& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
-                m_Computer->quitVerificationInFlight = false;
-            }
             reportFailure(QString::fromUtf8(e.what()));
         }
     }
@@ -1605,14 +1612,26 @@ private:
 
 int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
 {
-    QWriteLocker lock(&computer->lock);
-    const int requestId = m_NextQuitRequestId++;
-    computer->pendingQuit = true;
-    computer->pendingQuitRequestId = requestId;
-    computer->quitVerificationInFlight = true;
+    int previousRequestId = 0;
+    int requestId;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->pendingQuit && computer->pendingQuitRequestId != 0) {
+            previousRequestId = computer->pendingQuitRequestId;
+        }
+        requestId = m_NextQuitRequestId++;
+        computer->pendingQuit = true;
+        computer->pendingQuitRequestId = requestId;
+        computer->quitVerificationInFlight = true;
+    }
 
     PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId, requestId);
     QThreadPool::globalInstance()->start(quit);
+
+    if (previousRequestId != 0 && previousRequestId != requestId) {
+        emit quitAppCompleted(previousRequestId,
+                              QVariant(tr("Quit request was superseded by a newer request.")));
+    }
     return requestId;
 }
 

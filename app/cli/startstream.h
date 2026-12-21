@@ -26,6 +26,7 @@ public:
     ~Launcher();
     Q_INVOKABLE void execute(ComputerManager *manager);
     Q_INVOKABLE int quitRunningApp();
+    Q_INVOKABLE QVariantMap getQuitResult(int requestId);
     Q_INVOKABLE bool isExecuted() const;
 
 signals:

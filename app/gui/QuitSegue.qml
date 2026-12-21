@@ -7,6 +7,7 @@ import Session 1.0
 Item {
     property string appName
     property var quitRunningAppFn
+    property var quitResultFn
     property Session nextSession : null
     property string nextAppName : ""
     property int requestId: 0
@@ -48,6 +49,12 @@ Item {
         // Start the quit operation if requested
         if (quitRunningAppFn) {
             requestId = quitRunningAppFn()
+            if (requestId !== 0 && quitResultFn) {
+                var result = quitResultFn(requestId)
+                if (result && result.completed) {
+                    quitAppCompleted(requestId, result.hasError ? result.error : undefined)
+                }
+            }
         }
     }
 

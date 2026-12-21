@@ -228,6 +228,9 @@ public:
         case Event::AppQuitRequested:
             if (m_State == StateSeekApp) {
                 m_AwaitingQuitCompletion = true;
+                m_QuitRequestCompleted = false;
+                m_CompletedQuitRequestId = 0;
+                m_CompletedQuitError.clear();
                 m_QuitRequestId = m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
             }
             break;
@@ -384,6 +387,9 @@ public:
     bool m_AwaitingQuitCompletion = false;
     int m_QuitTargetAppId = 0;
     int m_QuitRequestId = 0;
+    bool m_QuitRequestCompleted = false;
+    int m_CompletedQuitRequestId = 0;
+    QString m_CompletedQuitError;
     QTimer *m_TimeoutTimer;
 };
 
@@ -423,6 +429,23 @@ int Launcher::quitRunningApp()
     return d->m_QuitRequestId;
 }
 
+QVariantMap Launcher::getQuitResult(int requestId)
+{
+    Q_D(Launcher);
+    QVariantMap result;
+    if (d->m_QuitRequestCompleted && d->m_CompletedQuitRequestId == requestId) {
+        result.insert(QStringLiteral("completed"), true);
+        result.insert(QStringLiteral("hasError"), !d->m_CompletedQuitError.isEmpty());
+        result.insert(QStringLiteral("error"), d->m_CompletedQuitError);
+    }
+    else {
+        result.insert(QStringLiteral("completed"), false);
+        result.insert(QStringLiteral("hasError"), false);
+        result.insert(QStringLiteral("error"), QString());
+    }
+    return result;
+}
+
 bool Launcher::isExecuted() const
 {
     Q_D(const Launcher);
@@ -458,6 +481,9 @@ void Launcher::onQuitAppCompleted(int requestId, QVariant error)
     if (requestId != d->m_QuitRequestId || !d->m_AwaitingQuitCompletion) {
         return;
     }
+    d->m_QuitRequestCompleted = true;
+    d->m_CompletedQuitRequestId = requestId;
+    d->m_CompletedQuitError = error.toString();
     Event event(Event::AppQuitCompleted);
     event.errorMessage = error.toString();
     d->handleEvent(event);

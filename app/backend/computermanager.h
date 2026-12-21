@@ -273,7 +273,7 @@ private slots:
 
     void handleQuitAppSucceeded(int requestId, NvComputer* computer);
 
-    void handleQuitAppFailed(int requestId, QString error);
+    void handleQuitAppFailed(int requestId, NvComputer* computer, QString error);
 
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
