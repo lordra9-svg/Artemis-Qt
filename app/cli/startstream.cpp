@@ -200,11 +200,17 @@ public:
                     }
                     if (runningAppId == 0 || selectedIsRunning) {
                         setState(StateStartSession);
-                        session = new Session(m_Computer, app, m_Preferences);
+                        session = new Session(m_Computer, app, m_Preferences, selectedIsRunning);
                         emit q->sessionCreated(app.name, session);
                     } else {
+                        const int runningIndex = getUniqueAppIndexForId(appList, runningAppId);
+                        if (runningIndex < 0) {
+                            setState(StateFailure);
+                            emit q->failed(QObject::tr("Unable to quit the running application because its identity is ambiguous"));
+                            return;
+                        }
                         m_QuitTargetAppId = runningAppId;
-                        emit q->appQuitRequired(getCurrentAppName(appList));
+                        emit q->appQuitRequired(appList.at(runningIndex).name);
                     }
                 }
             }
@@ -258,23 +264,28 @@ public:
         return m_Computer->currentGameId;
     }
 
-    bool isRunningAppUnambiguous(const QVector<NvApp>& appList,
-                                 int runningAppId,
-                                 int selectedIndex) const
+    int getUniqueAppIndexForId(const QVector<NvApp>& appList, int appId) const
     {
-        if (runningAppId == 0) {
-            return false;
+        if (appId == 0) {
+            return -1;
         }
 
         int matches = 0;
         int matchIndex = -1;
         for (int i = 0; i < appList.length(); i++) {
-            if (appList[i].id == runningAppId) {
+            if (appList[i].id == appId) {
                 matches++;
                 matchIndex = i;
             }
         }
-        return matches == 1 && matchIndex == selectedIndex;
+        return matches == 1 ? matchIndex : -1;
+    }
+
+    bool isRunningAppUnambiguous(const QVector<NvApp>& appList,
+                                 int runningAppId,
+                                 int selectedIndex) const
+    {
+        return getUniqueAppIndexForId(appList, runningAppId) == selectedIndex;
     }
 
     int getAppIndex(const QVector<NvApp>& appList) const
@@ -300,17 +311,6 @@ public:
             }
         }
         return matches == 1 ? matchIndex : -1;
-    }
-
-    QString getCurrentAppName(const QVector<NvApp>& appList) const
-    {
-        const int currentGameId = getCurrentGameId();
-        for (const NvApp& app : appList) {
-            if (currentGameId == app.id) {
-                return app.name;
-            }
-        }
-        return "<UNKNOWN>";
     }
 
     Launcher *q_ptr;

@@ -10,6 +10,8 @@
 #include "SDL_compat.h"
 #include "utils.h"
 
+#include <QReadWriteLock>
+
 #ifdef HAVE_FFMPEG
 #include "video/ffmpeg.h"
 #endif
@@ -597,11 +599,13 @@ bool Session::populateDecoderProperties(SDL_Window* window)
     return true;
 }
 
-Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences)
+Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences,
+                 bool resume)
     : m_Preferences(preferences ? preferences : StreamingPreferences::get()),
       m_IsFullScreen(m_Preferences->windowMode != StreamingPreferences::WM_WINDOWED || !WMUtils::isRunningDesktopEnvironment()),
       m_Computer(computer),
       m_App(app),
+      m_Resume(resume),
       m_Window(nullptr),
       m_VideoDecoder(nullptr),
       m_DecoderLock(0),
@@ -1697,10 +1701,18 @@ bool Session::startConnectionAsync()
     // have time to read any messages present on the segue
     SDL_Delay(1500);
 
-    // The UI should have ensured the old game was already quit
-    // if we decide to stream a different game.
-    Q_ASSERT(m_Computer->currentGameId == 0 ||
-             m_Computer->currentGameId == m_App.id);
+    // The caller authorized an explicit launch or resume decision. Refuse to
+    // send a mismatched verb if the host running state changed in the meantime.
+    const int expectedRunningAppId = m_Resume ? m_App.id : 0;
+    bool runningStateMatches = false;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        runningStateMatches = (m_Computer->currentGameId == expectedRunningAppId);
+    }
+    if (!runningStateMatches) {
+        emit displayLaunchError(tr("The running application changed before the session could start."));
+        return false;
+    }
 
     bool enableGameOptimizations;
     if (m_Computer->isNvidiaServerSoftware) {
@@ -1729,7 +1741,7 @@ bool Session::startConnectionAsync()
 
     try {
         NvHTTP http(m_Computer);
-        http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
+        http.startApp(m_Resume ? "resume" : "launch",
                       m_Computer->isNvidiaServerSoftware,
                       m_App.id, m_App.uuid, &m_StreamConfig,
                       enableGameOptimizations,

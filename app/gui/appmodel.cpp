@@ -154,16 +154,33 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
     }
 
     // A launch-now session must not resume a different app that is still
-    // running on the host. Quit-then-launch validates the next app before the
-    // old app is quit and passes allowDifferentRunningApp.
-    if (!allowDifferentRunningApp && runningAppId != 0 && runningAppId != liveApp.id) {
-        qWarning() << "Refusing to create a session while another app is running:" << runningAppId;
-        return nullptr;
+    // running on the host, nor resume an ID that maps to multiple catalog
+    // rows. Quit-then-launch validates the next app before the old app is
+    // quit and passes allowDifferentRunningApp.
+    bool resume = false;
+    if (!allowDifferentRunningApp && runningAppId != 0) {
+        if (runningAppId != liveApp.id) {
+            qWarning() << "Refusing to create a session while another app is running:" << runningAppId;
+            return nullptr;
+        }
+
+        int runningIdMatches = 0;
+        for (const NvApp& app : liveApps) {
+            if (app.id == runningAppId) {
+                runningIdMatches++;
+            }
+        }
+        if (runningIdMatches != 1) {
+            qWarning() << "Refusing to resume an ambiguous running app ID:" << runningAppId;
+            return nullptr;
+        }
+        resume = true;
     }
 
-    // Build the session from the validated snapshot row, not the model copy.
+    // Build the session from the validated snapshot row, not the model copy,
+    // and carry the authorized launch/resume decision into the session.
     NvApp app = liveApp;
-    return new Session(m_Computer, app);
+    return new Session(m_Computer, app, nullptr, resume);
 }
 
 Session* AppModel::createSessionForApp(int appIndex)
@@ -706,7 +723,8 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
             }
             return count;
         };
-        const bool effectiveUuidUnique = countLiveUuid(effectiveUuid) == 1;
+        const int effectiveUuidCount = countLiveUuid(effectiveUuid);
+        const bool effectiveUuidUnique = effectiveUuidCount == 1;
         const bool selectedUuidUnique = countLiveUuid(selectedUuid) == 1;
         const bool effectiveIdUnique = countLiveId(effectiveId) == 1;
         const bool selectedIdUnique = countLiveId(selectedId) == 1;
@@ -734,10 +752,10 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
 
         if (hidden) {
             // Prefer a unique UUID so the row follows the same app if a later
-            // complete catalog changes its numeric ID. Keep the last numeric
-            // ID as a fallback for a temporarily UUID-less catalog row, but
-            // drop the UUID when it is ambiguous in the live catalog.
-            QString keptUuid = effectiveUuidUnique ? effectiveUuid : QString();
+            // complete catalog changes its numeric ID. Keep a UUID that is
+            // absent from the current catalog so it can match when it returns;
+            // drop it only when multiple live rows share it.
+            QString keptUuid = effectiveUuidCount > 1 ? QString() : effectiveUuid;
 
             for (int i = m_KeptVisibleHiddenApps.size() - 1; i >= 0; i--) {
                 const KeptVisibleHiddenApp& identity = m_KeptVisibleHiddenApps.at(i);
