@@ -292,7 +292,7 @@ public:
         // The selected target was already verified before quit and the host
         // is now verified idle. Carry it into the launch without requiring a
         // second catalog fetch that could transiently fail.
-        const NvApp app = m_SelectedApp;
+        NvApp app = m_SelectedApp;
         m_TimeoutTimer->stop();
         setState(StateStartSession);
         Session* session = new Session(m_Computer, app, m_Preferences, false,
