@@ -1708,14 +1708,39 @@ bool Session::startConnectionAsync()
     // send a mismatched verb if the host running state changed in the meantime.
     // GUI/ComputerModel sessions also require an authoritative catalog even
     // after a switch flow stopped the old app; that authority refusal is
-    // intentional. CLI sessions launch from their own validated fetch and skip
-    // this backend catalog check.
+    // intentional. CLI sessions launched from an independently fetched catalog
+    // may proceed while the backend catalog is incomplete, but once the
+    // backend catalog is complete the selected identity must still match.
     bool appListComplete = true;
     int runningAppId = 0;
-    m_Computer->snapshotAppList(&appListComplete, &runningAppId);
+    const QVector<NvApp> backendApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId);
     if (m_RequireCompleteCatalog && !appListComplete) {
         emit displayLaunchError(tr("The app list could not be verified before the session could start. Please try again."));
         return false;
+    }
+    if (appListComplete) {
+        int idMatches = 0;
+        int idUuidMatches = 0;
+        int exactMatches = 0;
+        for (const NvApp& candidate : backendApps) {
+            if (candidate.id != m_App.id) {
+                continue;
+            }
+            idMatches++;
+            if (candidate.uuid == m_App.uuid) {
+                idUuidMatches++;
+                if (candidate.name == m_App.name) {
+                    exactMatches++;
+                }
+            }
+        }
+        const bool uniquelyAddressable = !m_App.uuid.isEmpty()
+                ? idUuidMatches == 1
+                : idMatches == 1;
+        if (exactMatches != 1 || !uniquelyAddressable) {
+            emit displayLaunchError(tr("The selected application changed before the session could start. Please try again."));
+            return false;
+        }
     }
     const int expectedRunningAppId = m_Resume ? m_App.id : 0;
     if (runningAppId != expectedRunningAppId) {

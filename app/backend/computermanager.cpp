@@ -1446,17 +1446,22 @@ private:
             // Do not issue the host-wide cancel if the cached running app
             // changed since the user confirmed quitting it.
             bool expectedMatches = false;
+            bool needHostIdleCheck = false;
             bool failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
                 if (m_Computer->currentGameId == m_ExpectedAppId) {
                     expectedMatches = true;
+                } else if (m_ExpectedAppId != 0 && m_Computer->currentGameId == 0) {
+                    // The app exited itself and a poll recorded idle first.
+                    // Verify the host is still idle without sending cancel.
+                    needHostIdleCheck = true;
                 } else if (m_Computer->pendingQuit) {
                     m_Computer->pendingQuit = false;
                     failQuit = true;
                 }
             }
-            if (!expectedMatches) {
+            if (!expectedMatches && !needHostIdleCheck) {
                 if (failQuit) {
                     emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
                 }
@@ -1465,11 +1470,10 @@ private:
 
             quint64 verifiedGeneration = 0;
             quint64 verifiedIdleTimestamp = 0;
-            if (m_ExpectedAppId != 0) {
-                http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
-            } else {
-                // Cached-idle standalone quit must still contact the host so
-                // a session started since discovery is not reported as quit.
+            if (m_ExpectedAppId == 0 || needHostIdleCheck) {
+                // Cached-idle standalone quit and a positive target that is
+                // already cached idle must still contact the host so a new
+                // session started since discovery is not reported as quit.
                 if (!http.isHostIdle(&verifiedGeneration, &verifiedIdleTimestamp)) {
                     bool superseded = false;
                     {
@@ -1484,6 +1488,8 @@ private:
                     }
                     return;
                 }
+            } else {
+                http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
             }
 
             // Host is verified idle. Record the idle boundary so late poll
@@ -1494,6 +1500,7 @@ private:
             failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
+                const bool cachedIdle = m_Computer->currentGameId == 0;
                 const bool expectedIdMatches = m_Computer->currentGameId == m_ExpectedAppId;
                 const bool generationMatches = m_ExpectedAppId == 0 ||
                         m_Computer->runningStateGeneration == verifiedGeneration;
@@ -1508,7 +1515,7 @@ private:
                         m_Computer->runningStateObservationTimestamp = verifiedIdleTimestamp;
                     }
                 }
-                if (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale)) {
+                if (cachedIdle || (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale))) {
                     m_Computer->currentGameId = 0;
                     publishCompletion = true;
                 } else if (m_Computer->currentGameId != 0 && m_Computer->pendingQuit) {
