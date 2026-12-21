@@ -112,10 +112,30 @@ private:
         try {
             appList = http.getAppList(&appListComplete);
         } catch (const QtNetworkReplyException& e) {
-            // Network failures are handled by the polling/online state and
-            // must not masquerade as an authoritative catalog rejection.
-            qWarning() << "App list request failed for" << m_Computer->name << ":" << e.toQString();
-            return false;
+            switch (e.getError()) {
+            case QNetworkReply::ContentAccessDenied:
+            case QNetworkReply::ContentOperationNotPermittedError:
+            case QNetworkReply::ContentNotFoundError:
+            case QNetworkReply::AuthenticationRequiredError:
+            case QNetworkReply::ContentConflictError:
+            case QNetworkReply::ContentGoneError:
+            case QNetworkReply::UnknownContentError:
+            case QNetworkReply::InternalServerError:
+            case QNetworkReply::OperationNotImplementedError:
+            case QNetworkReply::ServiceUnavailableError:
+            case QNetworkReply::UnknownServerError:
+                // HTTP content/server errors mean the host rejected the app
+                // list itself rather than being unreachable.
+                catalogRejected = true;
+                rejectionReason = e.toQString();
+                break;
+            default:
+                // Transport failures are handled by the polling/online state
+                // and must not masquerade as an authoritative catalog
+                // rejection.
+                qWarning() << "App list request failed for" << m_Computer->name << ":" << e.toQString();
+                return false;
+            }
         } catch (const GfeHttpResponseException& e) {
             if (e.getStatusCode() == 401 &&
                     QString::fromUtf8(e.getStatusMessage()) == QStringLiteral("Server certificate mismatch")) {

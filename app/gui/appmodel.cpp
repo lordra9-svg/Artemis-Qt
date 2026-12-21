@@ -684,24 +684,60 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
             return false;
         }
 
-        if (hidden) {
-            int uuidCount = 0;
-            if (!effectiveUuid.isEmpty()) {
+        auto countLiveUuid = [&](const QString& uuid) {
+            int count = 0;
+            if (!uuid.isEmpty()) {
                 for (const NvApp& app : m_Computer->appList) {
-                    if (!app.uuid.isEmpty() && app.uuid == effectiveUuid) {
-                        uuidCount++;
+                    if (!app.uuid.isEmpty() && app.uuid == uuid) {
+                        count++;
                     }
                 }
             }
+            return count;
+        };
+        auto countLiveId = [&](int id) {
+            int count = 0;
+            if (id != 0) {
+                for (const NvApp& app : m_Computer->appList) {
+                    if (app.id == id) {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        };
+        const bool effectiveUuidUnique = countLiveUuid(effectiveUuid) == 1;
+        const bool selectedUuidUnique = countLiveUuid(selectedUuid) == 1;
+        const bool effectiveIdUnique = countLiveId(effectiveId) == 1;
+        const bool selectedIdUnique = countLiveId(selectedId) == 1;
+        auto uuidCompatible = [&](const QString& exceptionUuid) {
+            if (exceptionUuid.isEmpty() || effectiveUuid.isEmpty()) {
+                return true;
+            }
+            if (effectiveUuidUnique && exceptionUuid == effectiveUuid) {
+                return true;
+            }
+            if (selectedUuidUnique && exceptionUuid == selectedUuid) {
+                return true;
+            }
+            // When the UUID is not unique in the live catalog, identity is
+            // established by the app's unique numeric ID instead.
+            return !effectiveUuidUnique && !selectedUuidUnique;
+        };
+        auto idMatchesSelectedApp = [&](int exceptionId) {
+            if (exceptionId == 0) {
+                return false;
+            }
+            return (exceptionId == effectiveId && effectiveIdUnique) ||
+                    (exceptionId == selectedId && selectedIdUnique);
+        };
 
+        if (hidden) {
             // Prefer a unique UUID so the row follows the same app if a later
             // complete catalog changes its numeric ID. Keep the last numeric
             // ID as a fallback for a temporarily UUID-less catalog row, but
             // drop the UUID when it is ambiguous in the live catalog.
-            QString keptUuid = effectiveUuid;
-            if (!keptUuid.isEmpty() && uuidCount > 1) {
-                keptUuid.clear();
-            }
+            QString keptUuid = effectiveUuidUnique ? effectiveUuid : QString();
 
             for (int i = m_KeptVisibleHiddenApps.size() - 1; i >= 0; i--) {
                 const KeptVisibleHiddenApp& identity = m_KeptVisibleHiddenApps.at(i);
@@ -710,14 +746,13 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
                         identity.uuid == keptUuid) {
                     matches = true;
                 }
-                if (!selectedUuid.isEmpty() && !identity.uuid.isEmpty() &&
+                if (selectedUuidUnique && !identity.uuid.isEmpty() &&
                         identity.uuid == selectedUuid) {
                     matches = true;
                 }
-                if (!matches && identity.lastId != 0 &&
-                        (identity.lastId == effectiveId || identity.lastId == selectedId)) {
-                    matches = identity.uuid.isEmpty() || keptUuid.isEmpty() ||
-                            identity.uuid == keptUuid || identity.uuid == selectedUuid;
+                if (!matches && idMatchesSelectedApp(identity.lastId) &&
+                        uuidCompatible(identity.uuid)) {
+                    matches = true;
                 }
                 if (matches) {
                     m_KeptVisibleHiddenApps.removeAt(i);
@@ -733,18 +768,17 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
             for (int i = m_KeptVisibleHiddenApps.size() - 1; i >= 0; i--) {
                 const KeptVisibleHiddenApp& identity = m_KeptVisibleHiddenApps.at(i);
                 bool matches = false;
-                if (!effectiveUuid.isEmpty() && !identity.uuid.isEmpty() &&
+                if (effectiveUuidUnique && !identity.uuid.isEmpty() &&
                         identity.uuid == effectiveUuid) {
                     matches = true;
                 }
-                if (!selectedUuid.isEmpty() && !identity.uuid.isEmpty() &&
+                if (selectedUuidUnique && !identity.uuid.isEmpty() &&
                         identity.uuid == selectedUuid) {
                     matches = true;
                 }
-                if (!matches && identity.lastId != 0 &&
-                        (identity.lastId == effectiveId || identity.lastId == selectedId)) {
-                    matches = identity.uuid.isEmpty() || effectiveUuid.isEmpty() ||
-                            identity.uuid == effectiveUuid || identity.uuid == selectedUuid;
+                if (!matches && idMatchesSelectedApp(identity.lastId) &&
+                        uuidCompatible(identity.uuid)) {
+                    matches = true;
                 }
                 if (matches) {
                     m_KeptVisibleHiddenApps.removeAt(i);

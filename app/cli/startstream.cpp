@@ -192,7 +192,13 @@ public:
                     }
                     m_TimeoutTimer->stop();
                     const int runningAppId = getCurrentGameId();
-                    if (runningAppId == 0 || runningAppId == app.id) {
+                    const bool selectedIsRunning = runningAppId != 0 && runningAppId == app.id;
+                    if (selectedIsRunning && !isRunningAppUnambiguous(appList, runningAppId, index)) {
+                        setState(StateFailure);
+                        emit q->failed(QObject::tr("Unable to resume %1 because multiple applications share its ID").arg(app.name));
+                        return;
+                    }
+                    if (runningAppId == 0 || selectedIsRunning) {
                         setState(StateStartSession);
                         session = new Session(m_Computer, app, m_Preferences);
                         emit q->sessionCreated(app.name, session);
@@ -250,6 +256,25 @@ public:
     {
         QReadLocker lock(&m_Computer->lock);
         return m_Computer->currentGameId;
+    }
+
+    bool isRunningAppUnambiguous(const QVector<NvApp>& appList,
+                                 int runningAppId,
+                                 int selectedIndex) const
+    {
+        if (runningAppId == 0) {
+            return false;
+        }
+
+        int matches = 0;
+        int matchIndex = -1;
+        for (int i = 0; i < appList.length(); i++) {
+            if (appList[i].id == runningAppId) {
+                matches++;
+                matchIndex = i;
+            }
+        }
+        return matches == 1 && matchIndex == selectedIndex;
     }
 
     int getAppIndex(const QVector<NvApp>& appList) const
