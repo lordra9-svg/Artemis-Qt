@@ -242,8 +242,7 @@ public:
                     emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
                 } else if (m_AwaitingQuitCompletion) {
                     m_AwaitingQuitCompletion = false;
-                    Event updated(Event::ComputerUpdated);
-                    handleEvent(updated);
+                    launchPostQuitSelectedApp();
                 }
             }
             break;
@@ -259,6 +258,46 @@ public:
             }
             break;
         }
+    }
+
+    void launchPostQuitSelectedApp()
+    {
+        Q_Q(Launcher);
+        if (m_State != StateSeekApp || !m_HasSelectedApp) {
+            Event updated(Event::ComputerUpdated);
+            handleEvent(updated);
+            return;
+        }
+
+        int runningAppId = 0;
+        NvComputer::ComputerState hostState = NvComputer::CS_UNKNOWN;
+        NvComputer::PairState pairState = NvComputer::PS_UNKNOWN;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            runningAppId = m_Computer->currentGameId;
+            hostState = m_Computer->state;
+            pairState = m_Computer->pairState;
+        }
+
+        if (hostState != NvComputer::CS_ONLINE ||
+                pairState != NvComputer::PS_PAIRED ||
+                runningAppId != 0) {
+            // Host/running authority changed after quit; fall back to the
+            // existing selection path so it can revalidate or report errors.
+            Event updated(Event::ComputerUpdated);
+            handleEvent(updated);
+            return;
+        }
+
+        // The selected target was already verified before quit and the host
+        // is now verified idle. Carry it into the launch without requiring a
+        // second catalog fetch that could transiently fail.
+        const NvApp app = m_SelectedApp;
+        m_TimeoutTimer->stop();
+        setState(StateStartSession);
+        Session* session = new Session(m_Computer, app, m_Preferences, false,
+                                       !m_SelectedFromDirectFetch);
+        emit q->sessionCreated(app.name, session);
     }
 
     void setState(State state)
