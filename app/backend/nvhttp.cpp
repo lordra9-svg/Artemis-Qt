@@ -340,8 +340,25 @@ NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
     // Newer GFE versions will just return success even if quitting fails
     // if we're not the original requester. Validate the full server-info
     // document and host UUID just like the poller before accepting idle.
-    // Record the monotonic idle-response boundary so PendingQuitTask can
-    // distinguish pre-verification observations from newer successors.
+    if (!isHostIdle(verifiedRunningStateGeneration, verifiedIdleTimestamp)) {
+        // Generate a synthetic GfeResponseException letting the caller know
+        // that they can't kill someone else's stream.
+        throw GfeHttpResponseException(599, "");
+    }
+}
+
+bool
+NvHTTP::isHostIdle(quint64* verifiedRunningStateGeneration,
+                   quint64* verifiedIdleTimestamp)
+{
+    if ((verifiedRunningStateGeneration != nullptr || verifiedIdleTimestamp != nullptr) &&
+            m_Computer == nullptr) {
+        throw std::runtime_error("Missing computer for quit verification boundary");
+    }
+
+    // Validate the full server-info document and host UUID just like the
+    // poller before accepting idle. Record the monotonic idle-response
+    // boundary so stale pre-verification observations cannot overwrite it.
     const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
     const quint64 idleTimestamp = NvComputer::monotonicTimestamp();
     const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
@@ -350,9 +367,7 @@ NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
         throw std::runtime_error("Server info host UUID mismatch");
     }
     if (getCurrentGame(serverInfo) != 0) {
-        // Generate a synthetic GfeResponseException letting the caller know
-        // that they can't kill someone else's stream.
-        throw GfeHttpResponseException(599, "");
+        return false;
     }
     if (verifiedIdleTimestamp != nullptr) {
         *verifiedIdleTimestamp = idleTimestamp;
@@ -361,6 +376,7 @@ NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
         QReadLocker lock(&m_Computer->lock);
         *verifiedRunningStateGeneration = m_Computer->runningStateGeneration;
     }
+    return true;
 }
 
 QVector<NvDisplayMode>

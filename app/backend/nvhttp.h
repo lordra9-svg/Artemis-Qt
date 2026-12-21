@@ -169,6 +169,12 @@ public:
     QVector<int>
     parseQuad(QString quad);
 
+    // Verifies the host is idle using a fully validated server-info response
+    // and returns the idle boundary timestamp/generation.
+    bool
+    isHostIdle(quint64* verifiedRunningStateGeneration = nullptr,
+               quint64* verifiedIdleTimestamp = nullptr);
+
     void
     quitApp(quint64* verifiedRunningStateGeneration = nullptr,
             quint64* verifiedIdleTimestamp = nullptr);

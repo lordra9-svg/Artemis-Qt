@@ -123,6 +123,7 @@ public:
     int currentGameId;
     quint64 runningStateGeneration = 0;
     quint64 runningStateObservationTimestamp = 0;
+    quint64 verifiedIdleTimestamp = 0;
     QString gfeVersion;
     QString appVersion;
     QVector<NvDisplayMode> displayModes;

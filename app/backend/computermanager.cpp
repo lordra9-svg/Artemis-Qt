@@ -1467,12 +1467,29 @@ private:
             quint64 verifiedIdleTimestamp = 0;
             if (m_ExpectedAppId != 0) {
                 http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
+            } else {
+                // Cached-idle standalone quit must still contact the host so
+                // a session started since discovery is not reported as quit.
+                if (!http.isHostIdle(&verifiedGeneration, &verifiedIdleTimestamp)) {
+                    bool superseded = false;
+                    {
+                        QWriteLocker lock(&m_Computer->lock);
+                        if (m_Computer->pendingQuit) {
+                            m_Computer->pendingQuit = false;
+                            superseded = true;
+                        }
+                    }
+                    if (superseded) {
+                        emit quitAppFailed(tr("The running application changed before it could be quit. Please try again."));
+                    }
+                    return;
+                }
             }
 
-            // quitApp() verified that the host is no longer running the old
-            // app. Treat a cached expected-ID observation timestamped at or
-            // before that idle boundary as a late pre-verification update;
-            // only observations after the boundary are successors.
+            // Host is verified idle. Record the idle boundary so late poll
+            // replies for the old app cannot restore its running ID, then
+            // treat cached expected-ID observations at/before the boundary as
+            // pre-verification stale and newer ones as successors.
             bool publishCompletion = false;
             failQuit = false;
             {
@@ -1485,6 +1502,12 @@ private:
                         (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp ||
                          (m_Computer->runningStateObservationTimestamp == verifiedIdleTimestamp &&
                           generationMatches));
+                if (verifiedIdleTimestamp != 0) {
+                    m_Computer->verifiedIdleTimestamp = verifiedIdleTimestamp;
+                    if (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp) {
+                        m_Computer->runningStateObservationTimestamp = verifiedIdleTimestamp;
+                    }
+                }
                 if (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale)) {
                     m_Computer->currentGameId = 0;
                     publishCompletion = true;

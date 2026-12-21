@@ -1552,7 +1552,20 @@ bool NvComputer::update(const NvComputer& that)
     // Every successful poll observation gets a new generation so a pending
     // quit cannot clear a same-ID successor observed after its check.
     ++this->runningStateGeneration;
-    this->runningStateObservationTimestamp = that.runningStateObservationTimestamp;
+
+    // Reject running-state changes from observations that predate the most
+    // recent verified-idle boundary (late poll replies for the old app).
+    const bool staleRunningObservation =
+            this->verifiedIdleTimestamp != 0 &&
+            that.runningStateObservationTimestamp != 0 &&
+            that.runningStateObservationTimestamp <= this->verifiedIdleTimestamp;
+    if (!staleRunningObservation) {
+        this->runningStateObservationTimestamp = that.runningStateObservationTimestamp;
+        if (this->currentGameId != that.currentGameId) {
+            this->currentGameId = that.currentGameId;
+            changed = true;
+        }
+    }
 
     // UUID may not change or we're talking to a new PC
     Q_ASSERT(this->uuid == that.uuid);
@@ -1590,7 +1603,6 @@ bool NvComputer::update(const NvComputer& that)
     ASSIGN_IF_CHANGED(externalPort);
     ASSIGN_IF_CHANGED(pairState);
     ASSIGN_IF_CHANGED(serverCodecModeSupport);
-    ASSIGN_IF_CHANGED(currentGameId);
     ASSIGN_IF_CHANGED(activeAddress);
     ASSIGN_IF_CHANGED(state);
     ASSIGN_IF_CHANGED(gfeVersion);
