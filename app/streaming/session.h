@@ -149,6 +149,8 @@ public:
 
     void setShouldExitAfterQuit();
 
+    Q_INVOKABLE bool shouldExitAfterQuit() const;
+
 signals:
     void stageStarting(QString stage);
 

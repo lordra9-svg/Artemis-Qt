@@ -1430,17 +1430,45 @@ private:
                 return;
             }
 
-            emit m_Session->quitStarting();
-
-            // Logging is already done inside NvHTTP
+            // Logging is already done inside NvHTTP. Try the quit request
+            // before switching the UI to QuitSegue so any post-cancel
+            // verification failure can still surface its warning dialog.
             if (hostOwnsLaunchedApp) {
+                bool quitRequestFailed = false;
+                QString quitRequestWarning;
                 try {
                     http.quitApp();
-                } catch (const GfeHttpResponseException&) {
-                } catch (const QtNetworkReplyException&) {
-                } catch (const std::exception&) {
+                } catch (const GfeHttpResponseException& e) {
+                    quitRequestFailed = true;
+                    if (e.getStatusCode() == 599) {
+                        quitRequestWarning = Session::tr("The host is still running an application and did not confirm that %1 was stopped. Please check the host PC and try again.")
+                                .arg(m_Session->m_App.name);
+                    }
+                    else {
+                        quitRequestWarning = Session::tr("Quit request for %1 failed: %2. Please check the host PC.")
+                                .arg(m_Session->m_App.name, e.toQString());
+                    }
+                    qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
+                } catch (const QtNetworkReplyException& e) {
+                    quitRequestFailed = true;
+                    quitRequestWarning = Session::tr("Quit request for %1 failed: %2. Please check the host PC.")
+                            .arg(m_Session->m_App.name, e.toQString());
+                    qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
+                } catch (const std::exception& e) {
+                    quitRequestFailed = true;
+                    quitRequestWarning = Session::tr("Quit request for %1 could not be verified after sending: %2. Please check the host PC and try again.")
+                            .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
+                    qWarning() << "Quit request could not be verified for" << m_Session->m_App.name << ":" << e.what();
+                }
+
+                if (quitRequestFailed) {
+                    emit m_Session->displayLaunchError(quitRequestWarning);
+                    emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+                    return;
                 }
             }
+
+            emit m_Session->quitStarting();
 
             // Exit the entire program if requested
             if (m_Session->m_ShouldExitAfterQuit) {
@@ -1954,6 +1982,11 @@ void Session::flushWindowEvents()
 void Session::setShouldExitAfterQuit()
 {
     m_ShouldExitAfterQuit = true;
+}
+
+bool Session::shouldExitAfterQuit() const
+{
+    return m_ShouldExitAfterQuit;
 }
 
 class ExecThread : public QThread

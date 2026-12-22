@@ -80,10 +80,12 @@ Item {
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
 
+        var exitAfterAck = quitAfter || (session !== null && session.shouldExitAfterQuit())
+
         if (quitAfter) {
             if (streamSegueErrorDialog.text) {
                 // Quit when the error dialog is acknowledged
-                streamSegueErrorDialog.quitAfter = quitAfter
+                streamSegueErrorDialog.quitAfter = true
                 streamSegueErrorDialog.open()
             }
             else {
@@ -102,7 +104,7 @@ Item {
             // focus on the dialog which would impact gamepad
             // users.
             if (streamSegueErrorDialog.text) {
-                streamSegueErrorDialog.quitAfter = quitAfter
+                streamSegueErrorDialog.quitAfter = exitAfterAck
                 streamSegueErrorDialog.open()
             }
         }
