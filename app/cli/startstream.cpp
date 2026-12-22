@@ -123,6 +123,11 @@ public:
                 }
 
                 if (!appListComplete) {
+                    if (ComputerManager::isShuttingDown()) {
+                        m_TimeoutTimer->stop();
+                        setState(StateFailure);
+                        return;
+                    }
                     // Cached rows are display-only once ComputerManager has
                     // revoked catalog authority. ComputerSeeker stops async
                     // polling after discovery, so explicitly fetch an

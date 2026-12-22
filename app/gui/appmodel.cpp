@@ -329,11 +329,17 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
     quint64 nowGeneration = 0;
     int nowRunningAppId = 0;
     m_Computer->snapshotAppList(&nowComplete, &nowRunningAppId, &nowGeneration);
-    if (nowGeneration != baselineGeneration || nowRunningAppId != 0) {
+    if (nowRunningAppId != 0) {
         return nullptr;
     }
     if (nowComplete) {
+        // A polling refresh may have made the shared catalog authoritative
+        // while the independent fetch was in flight, advancing generation.
+        // Revalidate the exact identity through the normal catalog path.
         return createSessionForAppIdentity(appId, appUuid, appName);
+    }
+    if (nowGeneration != baselineGeneration) {
+        return nullptr;
     }
 
     NvApp app = fetchedSelected;
