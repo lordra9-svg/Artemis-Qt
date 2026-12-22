@@ -260,21 +260,21 @@ private:
     NvComputer* m_Computer;
 };
 
-bool ComputerManager::s_ShuttingDown = false;
+std::atomic_bool ComputerManager::s_ShuttingDown{false};
 
 void ComputerManager::setShuttingDown(bool shuttingDown)
 {
-    s_ShuttingDown = shuttingDown;
+    s_ShuttingDown.store(shuttingDown, std::memory_order_relaxed);
 }
 
 bool ComputerManager::isShuttingDown()
 {
-    return s_ShuttingDown;
+    return s_ShuttingDown.load(std::memory_order_relaxed);
 }
 
 bool ComputerManager::isApplicationShuttingDown() const
 {
-    return s_ShuttingDown;
+    return s_ShuttingDown.load(std::memory_order_relaxed);
 }
 
 ComputerManager::ComputerManager(StreamingPreferences* prefs)

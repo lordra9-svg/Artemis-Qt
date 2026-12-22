@@ -16,7 +16,8 @@ public:
                 hdrSupported == other.hdrSupported &&
                 isAppCollectorGame == other.isAppCollectorGame &&
                 hidden == other.hidden &&
-                directLaunch == other.directLaunch;
+                directLaunch == other.directLaunch &&
+                directLaunchContinuityBroken == other.directLaunchContinuityBroken;
     }
 
     bool operator!=(const NvApp& other) const
@@ -39,6 +40,7 @@ public:
     bool isAppCollectorGame = false;
     bool hidden = false;
     bool directLaunch = false;
+    bool directLaunchContinuityBroken = false;
 
     // Transient (not serialized) markers recording explicit user edits on
     // live catalog rows, so refresh-applied defaults are never persisted as

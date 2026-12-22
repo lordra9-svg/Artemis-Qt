@@ -18,6 +18,8 @@
 #include <QMutex>
 #include <QWaitCondition>
 
+#include <atomic>
+
 class ComputerManager;
 
 class DelayedFlushThread : public QThread
@@ -316,5 +318,5 @@ private:
     QWaitCondition m_DelayedFlushCondition;
     bool m_NeedsDelayedFlush;
     int m_NextQuitRequestId = 1;
-    static bool s_ShuttingDown;
+    static std::atomic_bool s_ShuttingDown;
 };
