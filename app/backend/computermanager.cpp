@@ -16,6 +16,7 @@
 #include <QRegularExpression>
 #include <QSet>
 
+#include <exception>
 #include <memory>
 #include <random>
 #include <utility>
@@ -1719,9 +1720,32 @@ private:
             quint64 verifiedIdleTimestamp = 0;
 
             // Verify the live host app immediately before any host-wide
-            // cancel. Unverifiable or superseded states skip cancel entirely.
-            const int hostRunningAppId = http.getVerifiedRunningApp(&verifiedGeneration,
-                                                                    &verifiedIdleTimestamp);
+            // cancel. Retry transient read failures a few times before
+            // declaring the target unverified; confirmed idle/different states
+            // still resolve immediately.
+            int hostRunningAppId = 0;
+            bool hostVerificationSucceeded = false;
+            std::exception_ptr lastHostVerificationException;
+            const int kHostVerificationAttempts = 3;
+            for (int attempt = 0; attempt < kHostVerificationAttempts; attempt++) {
+                try {
+                    hostRunningAppId = http.getVerifiedRunningApp(&verifiedGeneration,
+                                                                  &verifiedIdleTimestamp);
+                    hostVerificationSucceeded = true;
+                    break;
+                } catch (...) {
+                    lastHostVerificationException = std::current_exception();
+                    if (attempt + 1 < kHostVerificationAttempts) {
+                        qWarning() << "Transient failure verifying quit target for"
+                                   << m_Computer->name << "- retrying";
+                        QThread::msleep(250);
+                        continue;
+                    }
+                }
+            }
+            if (!hostVerificationSucceeded) {
+                std::rethrow_exception(lastHostVerificationException);
+            }
             if (m_ExpectedAppId == 0 || needHostIdleCheck) {
                 // Cached-idle standalone quit and a positive target that is
                 // already cached idle must still contact the host so a new

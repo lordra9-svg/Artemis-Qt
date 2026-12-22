@@ -1337,7 +1337,14 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
             return false;
         }
         bindTargetIdentity(updatedPreferences[targetIndex]);
-        updatedPreferences[targetIndex].hidden = true;
+        NvApp& hiddenPref = updatedPreferences[targetIndex];
+        if (!appUuid.isEmpty() && hiddenPref.directLaunchContinuityBroken &&
+                hiddenPref.uuid != appUuid) {
+            // Do not create an ID-only Hidden binding when broken Direct
+            // Launch continuity prevented retaining the live UUID.
+            return false;
+        }
+        hiddenPref.hidden = true;
     }
 
     if (liveAppPresent) {
