@@ -12,6 +12,7 @@
 #include "utils.h"
 
 #include <QReadWriteLock>
+#include <QThread>
 #include <exception>
 
 #ifdef HAVE_FFMPEG
@@ -1406,25 +1407,37 @@ private:
             bool hostOwnsLaunchedApp = false;
             bool quitVerificationFailed = false;
             QString quitWarning;
-            try {
-                const int hostRunningAppId = http.getVerifiedRunningApp();
-                if (hostRunningAppId == 0) {
-                    qInfo() << "Host is already idle after session ended for" << m_Session->m_App.name;
-                } else if (hostRunningAppId != m_Session->m_App.id) {
+            const int kVerificationAttempts = 3;
+            for (int attempt = 0; attempt < kVerificationAttempts; attempt++) {
+                try {
+                    const int hostRunningAppId = http.getVerifiedRunningApp();
+                    if (hostRunningAppId == 0) {
+                        qInfo() << "Host is already idle after session ended for" << m_Session->m_App.name;
+                    } else if (hostRunningAppId != m_Session->m_App.id) {
+                        quitVerificationFailed = true;
+                        quitWarning = Session::tr("The host PC is now running a different application. %1 was not quit; please check the host PC.")
+                                .arg(m_Session->m_App.name);
+                        qWarning() << "Skipping quit for" << m_Session->m_App.name
+                                   << "because the host is running app" << hostRunningAppId;
+                    } else {
+                        hostOwnsLaunchedApp = true;
+                    }
+                    break;
+                } catch (const std::exception& e) {
+                    if (attempt + 1 < kVerificationAttempts) {
+                        qWarning() << "Transient failure verifying quit target for"
+                                   << m_Session->m_App.name << ":" << e.what()
+                                   << "- retrying";
+                        QThread::msleep(250);
+                        continue;
+                    }
                     quitVerificationFailed = true;
-                    quitWarning = Session::tr("The host PC is now running a different application. %1 was not quit; please check the host PC.")
-                            .arg(m_Session->m_App.name);
+                    quitWarning = Session::tr("Could not verify that %1 was stopped on the host PC: %2. Please check the host PC.")
+                            .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
                     qWarning() << "Skipping quit for" << m_Session->m_App.name
-                               << "because the host is running app" << hostRunningAppId;
-                } else {
-                    hostOwnsLaunchedApp = true;
+                               << "because the running app could not be verified:" << e.what();
+                    break;
                 }
-            } catch (const std::exception& e) {
-                quitVerificationFailed = true;
-                quitWarning = Session::tr("Could not verify that %1 was stopped on the host PC: %2. Please check the host PC.")
-                        .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
-                qWarning() << "Skipping quit for" << m_Session->m_App.name
-                           << "because the running app could not be verified:" << e.what();
             }
 
             if (quitVerificationFailed) {
