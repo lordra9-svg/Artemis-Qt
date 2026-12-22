@@ -8,6 +8,7 @@ Item {
     property string appName
     property var quitRunningAppFn
     property var quitResultFn
+    property var replacementSessionFn
     property Session nextSession : null
     property string nextAppName : ""
     property int requestId: 0
@@ -30,8 +31,20 @@ Item {
             console.error(error)
         }
 
-        // If we're supposed to launch another game after this, do so now
+        // If we're supposed to launch another game after this, reacquire the
+        // exact replacement against current catalog authority before launch.
         if (error === undefined && nextSession !== null) {
+            if (replacementSessionFn) {
+                var refreshedSession = replacementSessionFn()
+                if (!refreshedSession) {
+                    errorDialog.text = qsTr("Unable to launch %1 after quitting because the application list could not be verified. Please try again.").arg(nextAppName)
+                    errorDialog.open()
+                    console.error(errorDialog.text)
+                    stackView.pop()
+                    return
+                }
+                nextSession = refreshedSession
+            }
             var component = Qt.createComponent("StreamSegue.qml")
             var segue = component.createObject(stackView, {"appName": nextAppName, "session": nextSession})
             stackView.replace(segue)

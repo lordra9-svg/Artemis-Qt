@@ -75,8 +75,9 @@ Item {
 
     function quitStarting()
     {
-        if (StackView.status === StackView.Active) {
-            // Avoid the push transition animation
+        if (quitAfter && StackView.status === StackView.Active) {
+            // Avoid the push transition animation. GUI quitAppAfter keeps
+            // StreamSegue active so sessionFinished can dismiss it directly.
             var component = Qt.createComponent("QuitSegue.qml")
             stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
         }

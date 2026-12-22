@@ -435,6 +435,7 @@ CenteredGridView {
                 params.nextAppName = nextAppName
                 params.nextSession = nextSession
                 params.quitRunningAppFn = function() { return appModel.quitRunningAppForSwitch(expectedRunningAppId) }
+                params.replacementSessionFn = function() { return appModel.reacquireSessionForAppIdentity(nextAppId, nextAppUuid, nextAppName) }
             }
             else {
                 params.nextAppName = null

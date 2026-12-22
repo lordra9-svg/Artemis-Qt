@@ -56,6 +56,8 @@ public:
 
     Q_INVOKABLE int quitRunningAppForSwitch(int expectedAppId);
 
+    Q_INVOKABLE Session* reacquireSessionForAppIdentity(int appId, QString appUuid, QString appName);
+
     Q_INVOKABLE bool setAppHidden(int appIndex, bool hidden);
 
     Q_INVOKABLE bool setAppDirectLaunch(int appIndex, bool directLaunch);

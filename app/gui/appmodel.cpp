@@ -264,6 +264,82 @@ Session* AppModel::createSessionForAppIdentity(int appId, QString appUuid, QStri
     return session;
 }
 
+Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QString appName)
+{
+    if (ComputerManager::isShuttingDown()) {
+        return nullptr;
+    }
+
+    bool appListComplete = false;
+    int runningAppId = 0;
+    quint64 baselineGeneration = 0;
+    m_Computer->snapshotAppList(&appListComplete, &runningAppId, &baselineGeneration);
+    if (appListComplete) {
+        return createSessionForAppIdentity(appId, appUuid, appName);
+    }
+    if (appId == 0) {
+        return nullptr;
+    }
+
+    // Shared catalog lost authority after the old app was stopped. Perform a
+    // fresh authoritative fetch for the exact replacement identity instead of
+    // leaving the prepared Session to reject with no recovery path.
+    NvApp fetchedSelected;
+    try {
+        NvHTTP http(m_Computer);
+        bool fetchedComplete = false;
+        const QVector<NvApp> fetchedApps = http.getAppList(&fetchedComplete);
+        if (!fetchedComplete || fetchedApps.isEmpty() ||
+                !ComputerManager::isAppListAdmissible(fetchedApps, m_Computer->apolloVersion)) {
+            return nullptr;
+        }
+
+        int idMatches = 0;
+        int idUuidMatches = 0;
+        int exactMatches = 0;
+        int exactIndex = -1;
+        for (int i = 0; i < fetchedApps.size(); i++) {
+            const NvApp& candidate = fetchedApps.at(i);
+            if (candidate.id != appId) {
+                continue;
+            }
+            idMatches++;
+            if (candidate.uuid == appUuid) {
+                idUuidMatches++;
+                if (candidate.name == appName) {
+                    exactMatches++;
+                    exactIndex = i;
+                }
+            }
+        }
+        const bool uniquelyAddressable = !appUuid.isEmpty()
+                ? idUuidMatches == 1
+                : idMatches == 1;
+        if (exactMatches != 1 || !uniquelyAddressable) {
+            return nullptr;
+        }
+        fetchedSelected = fetchedApps.at(exactIndex);
+    } catch (const std::exception&) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+
+    bool nowComplete = false;
+    quint64 nowGeneration = 0;
+    int nowRunningAppId = 0;
+    m_Computer->snapshotAppList(&nowComplete, &nowRunningAppId, &nowGeneration);
+    if (nowGeneration != baselineGeneration || nowRunningAppId != 0) {
+        return nullptr;
+    }
+    if (nowComplete) {
+        return createSessionForAppIdentity(appId, appUuid, appName);
+    }
+
+    NvApp app = fetchedSelected;
+    return new Session(m_Computer, app, nullptr, false, false, baselineGeneration, false);
+}
+
 bool AppModel::isRunningAppIdentity(int appId, QString appUuid, QString appName) const
 {
     if (appId == 0) {
