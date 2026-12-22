@@ -1723,29 +1723,25 @@ private:
             // cancel. Retry transient read failures a few times before
             // declaring the target unverified; confirmed idle/different states
             // still resolve immediately.
-            int hostRunningAppId = 0;
-            bool hostVerificationSucceeded = false;
-            std::exception_ptr lastHostVerificationException;
-            const int kHostVerificationAttempts = 3;
-            for (int attempt = 0; attempt < kHostVerificationAttempts; attempt++) {
-                try {
-                    hostRunningAppId = http.getVerifiedRunningApp(&verifiedGeneration,
-                                                                  &verifiedIdleTimestamp);
-                    hostVerificationSucceeded = true;
-                    break;
-                } catch (...) {
-                    lastHostVerificationException = std::current_exception();
-                    if (attempt + 1 < kHostVerificationAttempts) {
-                        qWarning() << "Transient failure verifying quit target for"
-                                   << m_Computer->name << "- retrying";
-                        QThread::msleep(250);
-                        continue;
+            auto verifyHostRunningApp = [&](quint64* generation, quint64* idleTimestamp) {
+                std::exception_ptr lastException;
+                const int kHostVerificationAttempts = 3;
+                for (int attempt = 0; attempt < kHostVerificationAttempts; attempt++) {
+                    try {
+                        return http.getVerifiedRunningApp(generation, idleTimestamp);
+                    } catch (...) {
+                        lastException = std::current_exception();
+                        if (attempt + 1 < kHostVerificationAttempts) {
+                            qWarning() << "Transient failure verifying quit target for"
+                                       << m_Computer->name << "- retrying";
+                            QThread::msleep(250);
+                        }
                     }
                 }
-            }
-            if (!hostVerificationSucceeded) {
-                std::rethrow_exception(lastHostVerificationException);
-            }
+                std::rethrow_exception(lastException);
+            };
+            const int hostRunningAppId = verifyHostRunningApp(&verifiedGeneration,
+                                                              &verifiedIdleTimestamp);
             if (m_ExpectedAppId == 0 || needHostIdleCheck) {
                 // Cached-idle standalone quit and a positive target that is
                 // already cached idle must still contact the host so a new
@@ -1777,35 +1773,66 @@ private:
             // pre-verification stale and newer ones as successors.
             bool publishCompletion = false;
             failQuit = false;
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                if (!m_Computer->pendingQuit ||
-                        m_Computer->pendingQuitRequestId != m_RequestId) {
-                    return;
-                }
-                const bool cachedIdle = m_Computer->currentGameId == 0;
-                const bool expectedIdMatches = m_Computer->currentGameId == m_ExpectedAppId;
-                const bool generationMatches = m_ExpectedAppId == 0 ||
-                        m_Computer->runningStateGeneration == verifiedGeneration;
-                const bool preVerificationStale = m_ExpectedAppId != 0 &&
-                        expectedIdMatches &&
-                        (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp ||
-                         (m_Computer->runningStateObservationTimestamp == verifiedIdleTimestamp &&
-                          generationMatches));
-                if (verifiedIdleTimestamp != 0) {
-                    m_Computer->verifiedIdleTimestamp = verifiedIdleTimestamp;
-                    if (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp) {
-                        m_Computer->runningStateObservationTimestamp = verifiedIdleTimestamp;
+            for (int settleAttempt = 0; settleAttempt < 2; settleAttempt++) {
+                bool needsFreshIdleVerification = false;
+                publishCompletion = false;
+                failQuit = false;
+                {
+                    QWriteLocker lock(&m_Computer->lock);
+                    if (!m_Computer->pendingQuit ||
+                            m_Computer->pendingQuitRequestId != m_RequestId) {
+                        return;
+                    }
+                    const bool cachedIdle = m_Computer->currentGameId == 0;
+                    const bool expectedIdMatches = m_Computer->currentGameId == m_ExpectedAppId;
+                    const bool generationMatches = m_ExpectedAppId == 0 ||
+                            m_Computer->runningStateGeneration == verifiedGeneration;
+                    const bool preVerificationStale = m_ExpectedAppId != 0 &&
+                            expectedIdMatches &&
+                            (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp ||
+                             (m_Computer->runningStateObservationTimestamp == verifiedIdleTimestamp &&
+                              generationMatches));
+                    if (verifiedIdleTimestamp != 0) {
+                        m_Computer->verifiedIdleTimestamp = verifiedIdleTimestamp;
+                        if (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp) {
+                            m_Computer->runningStateObservationTimestamp = verifiedIdleTimestamp;
+                        }
+                    }
+                    if (cachedIdle || (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale))) {
+                        m_Computer->currentGameId = 0;
+                        publishCompletion = true;
+                    } else if (expectedIdMatches) {
+                        // A poll response timestamped after the quit boundary
+                        // can still contain a pre-cancel sample that arrived
+                        // late. Obtain a fresh live idle observation before
+                        // declaring the quit conflicting.
+                        needsFreshIdleVerification = true;
+                    } else {
+                        // A successor app was observed; let that state stand
+                        // and report the cancelled quit attempt.
+                        failQuit = true;
                     }
                 }
-                if (cachedIdle || (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale))) {
-                    m_Computer->currentGameId = 0;
-                    publishCompletion = true;
-                } else {
-                    // A successor app or same-ID new session was observed
-                    // after the idle verification; let that state stand and
-                    // report the cancelled quit attempt.
+
+                if (!needsFreshIdleVerification) {
+                    break;
+                }
+                if (settleAttempt + 1 >= 2) {
                     failQuit = true;
+                    publishCompletion = false;
+                    break;
+                }
+                if (!ownsPendingRequest()) {
+                    return;
+                }
+                const int freshHostRunningAppId =
+                        verifyHostRunningApp(&verifiedGeneration, &verifiedIdleTimestamp);
+                if (freshHostRunningAppId != 0) {
+                    // The running app (same-ID replacement or another app) is
+                    // confirmed present after the cancel; do not clear it.
+                    failQuit = true;
+                    publishCompletion = false;
+                    break;
                 }
             }
             if (publishCompletion) {

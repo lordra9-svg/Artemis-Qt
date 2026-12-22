@@ -582,7 +582,10 @@ quint64 NvComputer::monotonicTimestamp()
 NvComputer::NvComputer(QSettings& settings)
 {
     this->name = settings.value(SER_NAME).toString();
-    this->uuid = settings.value(SER_UUID).toString();
+    // Older settings files may carry surrounding whitespace from a legacy
+    // import. Trim on load and serialize so matching against live server-info
+    // UUIDs is consistent; unpadded values are unchanged.
+    this->uuid = settings.value(SER_UUID).toString().trimmed();
     this->hasCustomName = settings.value(SER_CUSTOMNAME).toBool();
     this->macAddress = settings.value(SER_MAC).toByteArray();
     this->localAddress = NvAddress(settings.value(SER_LOCALADDR).toString(),
@@ -678,7 +681,7 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
 
     settings.setValue(SER_NAME, name);
     settings.setValue(SER_CUSTOMNAME, hasCustomName);
-    settings.setValue(SER_UUID, uuid);
+    settings.setValue(SER_UUID, uuid.trimmed());
     settings.setValue(SER_MAC, macAddress);
     settings.setValue(SER_LOCALADDR, localAddress.address());
     settings.setValue(SER_LOCALPORT, localAddress.port());

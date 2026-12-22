@@ -147,6 +147,19 @@ public:
                         return;
                     }
 
+                    bool currentCatalogComplete = false;
+                    quint64 currentCatalogGeneration = 0;
+                    m_Computer->snapshotAppList(&currentCatalogComplete, nullptr,
+                                                &currentCatalogGeneration);
+                    if (currentCatalogGeneration != fetchBaselineGeneration) {
+                        // The shared catalog changed while fetching (including
+                        // a complete poll that arrived while in flight). Queue a
+                        // fresh selection attempt even if this fetch failed or
+                        // returned an inadmissible list.
+                        scheduleSelectionRetry();
+                        return;
+                    }
+
                     if (fetchFailed) {
                         setState(StateFailure);
                         m_TimeoutTimer->stop();
@@ -167,17 +180,6 @@ public:
                         return;
                     }
 
-                    bool currentCatalogComplete = false;
-                    quint64 currentCatalogGeneration = 0;
-                    m_Computer->snapshotAppList(&currentCatalogComplete, nullptr,
-                                                &currentCatalogGeneration);
-                    if (currentCatalogGeneration != fetchBaselineGeneration) {
-                        // The shared catalog changed while fetching. Queue a
-                        // fresh selection attempt after this event returns
-                        // instead of adopting a newer generation as baseline.
-                        scheduleSelectionRetry();
-                        return;
-                    }
                     explicitlyFetched = true;
                 }
 
