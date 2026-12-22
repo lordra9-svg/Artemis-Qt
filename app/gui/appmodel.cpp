@@ -273,9 +273,48 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
     bool appListComplete = false;
     int runningAppId = 0;
     quint64 baselineGeneration = 0;
-    m_Computer->snapshotAppList(&appListComplete, &runningAppId, &baselineGeneration);
+    const QVector<NvApp> initialApps = m_Computer->snapshotAppList(
+            &appListComplete, &runningAppId, &baselineGeneration);
+
+    auto createFromCompleteSnapshot = [&](const QVector<NvApp>& apps,
+                                          int snapshotRunningAppId,
+                                          quint64 snapshotGeneration) -> Session* {
+        if (ComputerManager::isShuttingDown() || snapshotRunningAppId != 0) {
+            return nullptr;
+        }
+        if (apps.isEmpty() ||
+                !ComputerManager::isAppListAdmissible(apps, m_Computer->apolloVersion)) {
+            m_HasReplacementAuthorization = false;
+            return nullptr;
+        }
+        NvApp selectedApp;
+        selectedApp.id = appId;
+        selectedApp.uuid = appUuid;
+        selectedApp.name = appName;
+        const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, apps);
+        if (resolution.index < 0) {
+            m_HasReplacementAuthorization = false;
+            return nullptr;
+        }
+        const NvApp& row = apps.at(resolution.index);
+        if (row.id != appId || row.name != appName ||
+                (appUuid.isEmpty() ? !row.uuid.isEmpty() : row.uuid != appUuid) ||
+                !ComputerManager::isAppUniquelyAddressable(apps, resolution.index)) {
+            m_HasReplacementAuthorization = false;
+            return nullptr;
+        }
+        NvApp app = row;
+        Session* session = new Session(m_Computer, app, nullptr, false, true, 0, false);
+        m_HasReplacementAuthorization = true;
+        m_ReplacementAppId = appId;
+        m_ReplacementAppUuid = appUuid;
+        m_ReplacementAppName = appName;
+        m_ReplacementCatalogGeneration = snapshotGeneration;
+        return session;
+    };
+
     if (appListComplete) {
-        return createSessionForAppIdentity(appId, appUuid, appName);
+        return createFromCompleteSnapshot(initialApps, runningAppId, baselineGeneration);
     }
     if (appId == 0) {
         return nullptr;
@@ -328,15 +367,17 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
     bool nowComplete = false;
     quint64 nowGeneration = 0;
     int nowRunningAppId = 0;
-    m_Computer->snapshotAppList(&nowComplete, &nowRunningAppId, &nowGeneration);
+    const QVector<NvApp> nowApps = m_Computer->snapshotAppList(
+            &nowComplete, &nowRunningAppId, &nowGeneration);
     if (nowRunningAppId != 0) {
         return nullptr;
     }
     if (nowComplete) {
         // A polling refresh may have made the shared catalog authoritative
         // while the independent fetch was in flight, advancing generation.
-        // Revalidate the exact identity through the normal catalog path.
-        return createSessionForAppIdentity(appId, appUuid, appName);
+        // Revalidate the exact identity against that locked snapshot rather
+        // than the model's possibly stale visible row cache.
+        return createFromCompleteSnapshot(nowApps, nowRunningAppId, nowGeneration);
     }
     if (nowGeneration != baselineGeneration) {
         return nullptr;
