@@ -26,6 +26,7 @@ int asn1StringLength(const ASN1_STRING *value)
 }  // namespace
 
 #define REQUEST_TIMEOUT_MS 5000
+#define INTERACTIVE_PAIRING_TIMEOUT_MS 120000
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
     m_Http(computer)
@@ -311,7 +312,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
                                                     "pair",
                                                     "devicename=roth&updateState=1&phrase=getservercert&salt=" +
                                                     salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
-                                                    REQUEST_TIMEOUT_MS,
+                                                    INTERACTIVE_PAIRING_TIMEOUT_MS,
                                                     NvHTTP::NVLL_NONE);
     NvHTTP::verifyResponseStatus(getCert);
     if (NvHTTP::getXmlString(getCert, "paired") != "1")

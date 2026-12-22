@@ -309,6 +309,46 @@ public:
         });
     }
 
+    bool carriedSelectionAuthorized() const
+    {
+        if (!m_HasSelectedApp) {
+            return false;
+        }
+        bool appListComplete = false;
+        quint64 catalogGeneration = 0;
+        const QVector<NvApp> appList = m_Computer->snapshotAppList(
+                    &appListComplete, nullptr, &catalogGeneration);
+        if (m_SelectedFromDirectFetch && !appListComplete) {
+            return catalogGeneration == m_SelectedCatalogGeneration;
+        }
+        if (!appListComplete) {
+            return false;
+        }
+        if (appList.isEmpty() ||
+                !ComputerManager::isAppListAdmissible(appList, m_Computer->apolloVersion)) {
+            return false;
+        }
+        int idMatches = 0;
+        int idUuidMatches = 0;
+        int exactMatches = 0;
+        for (const NvApp& candidate : appList) {
+            if (candidate.id != m_SelectedApp.id) {
+                continue;
+            }
+            idMatches++;
+            if (candidate.uuid == m_SelectedApp.uuid) {
+                idUuidMatches++;
+                if (candidate.name == m_SelectedApp.name) {
+                    exactMatches++;
+                }
+            }
+        }
+        const bool uniquelyAddressable = !m_SelectedApp.uuid.isEmpty()
+                ? idUuidMatches == 1
+                : idMatches == 1;
+        return exactMatches == 1 && uniquelyAddressable;
+    }
+
     void launchPostQuitSelectedApp()
     {
         Q_Q(Launcher);
@@ -335,9 +375,11 @@ public:
 
         if (hostState != NvComputer::CS_ONLINE ||
                 pairState != NvComputer::PS_PAIRED ||
-                runningAppId != 0) {
-            // Host/running authority changed after quit; fall back to the
-            // existing selection path so it can revalidate or report errors.
+                runningAppId != 0 ||
+                !carriedSelectionAuthorized()) {
+            // Host/running authority or carried replacement authorization
+            // changed after quit; fall back to fresh selection/fetch and exact
+            // identity verification automatically.
             Event updated(Event::ComputerUpdated);
             handleEvent(updated);
             return;
