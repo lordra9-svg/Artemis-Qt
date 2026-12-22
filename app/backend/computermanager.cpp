@@ -912,6 +912,11 @@ signals:
 private:
     void run()
     {
+        if (ComputerManager::isShuttingDown()) {
+            emit pairingCompleted(m_Computer, tr("Pairing cancelled because the application is shutting down."));
+            return;
+        }
+
         NvPairingManager pairingManager(m_Computer);
 
         try {
@@ -2101,6 +2106,21 @@ private:
             }
 
             if (existingComputer != nullptr) {
+                bool deletionPending = false;
+                {
+                    QReadLocker hostLock(&existingComputer->lock);
+                    deletionPending = existingComputer->deleteRequested ||
+                            existingComputer->deleteScheduled;
+                }
+                if (deletionPending) {
+                    m_ComputerManager->m_Lock.unlock();
+                    qWarning() << "Rejecting add for host pending deletion:" << newComputer->name;
+                    if (!m_Mdns) {
+                        reportAddFailure(false);
+                    }
+                    return;
+                }
+
                 // If another add inserted this UUID before we could run the
                 // pinned HTTPS fetch, never promote unauthenticated HTTP modes.
                 if (!httpsModesReplaced) {

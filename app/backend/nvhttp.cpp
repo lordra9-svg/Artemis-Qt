@@ -340,7 +340,18 @@ NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
     // Newer GFE versions will just return success even if quitting fails
     // if we're not the original requester. Validate the full server-info
     // document and host UUID just like the poller before accepting idle.
-    if (!isHostIdle(verifiedRunningStateGeneration, verifiedIdleTimestamp)) {
+    bool hostIdle = false;
+    try {
+        hostIdle = isHostIdle(verifiedRunningStateGeneration, verifiedIdleTimestamp);
+    } catch (const std::exception& e) {
+        // The host-wide cancel was already sent, but we cannot confirm the
+        // resulting state. Distinguish this unconfirmed stop from a confirmed
+        // refusal where the host is still running another app.
+        const QString detail = QString::fromUtf8(e.what());
+        throw std::runtime_error(tr("The quit request was sent but the host idle state could not be verified: %1. Please check the host PC and try again.")
+                                 .arg(detail).toStdString());
+    }
+    if (!hostIdle) {
         // Generate a synthetic GfeResponseException letting the caller know
         // that they can't kill someone else's stream.
         throw GfeHttpResponseException(599, "");
