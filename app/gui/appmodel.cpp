@@ -140,7 +140,8 @@ QString AppModel::getRunningAppUuid()
 
 Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp,
                                           bool* catalogSnapshotMismatch,
-                                          quint64* catalogGenerationOut)
+                                          quint64* catalogGenerationOut,
+                                          bool automaticDirectLaunch)
 {
     if (ComputerManager::isShuttingDown()) {
         qWarning() << "Refusing to create a session during application shutdown";
@@ -204,7 +205,8 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
     // Build the session from the validated snapshot row, not the model copy,
     // and carry the authorized launch/resume decision into the session.
     NvApp app = liveApp;
-    return new Session(m_Computer, app, nullptr, resume, true);
+    return new Session(m_Computer, app, nullptr, resume, true, 0,
+                       automaticDirectLaunch);
 }
 
 Session* AppModel::createSessionForApp(int appIndex, bool automaticDirectLaunch)
@@ -216,7 +218,8 @@ Session* AppModel::createSessionForApp(int appIndex, bool automaticDirectLaunch)
 
     bool catalogSnapshotMismatch = false;
     Session* session = createVerifiedSession(m_VisibleApps.at(appIndex), false,
-                                             &catalogSnapshotMismatch);
+                                             &catalogSnapshotMismatch, nullptr,
+                                             automaticDirectLaunch);
     if (!session && automaticDirectLaunch && catalogSnapshotMismatch) {
         // The model has not adopted a newer complete catalog yet. Retry auto
         // Direct Launch once handleComputerStateChanged adopts it.

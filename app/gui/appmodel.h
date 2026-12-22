@@ -86,7 +86,8 @@ private:
 
     Session* createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp = false,
                                    bool* catalogSnapshotMismatch = nullptr,
-                                   quint64* catalogGenerationOut = nullptr);
+                                   quint64* catalogGenerationOut = nullptr,
+                                   bool automaticDirectLaunch = false);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 

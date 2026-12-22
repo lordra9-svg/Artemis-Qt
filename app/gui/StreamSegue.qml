@@ -75,9 +75,11 @@ Item {
 
     function quitStarting()
     {
-        // Avoid the push transition animation
-        var component = Qt.createComponent("QuitSegue.qml")
-        stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
+        if (StackView.status === StackView.Active) {
+            // Avoid the push transition animation
+            var component = Qt.createComponent("QuitSegue.qml")
+            stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
+        }
 
         // Show the Qt window again to show quit segue
         window.visible = true
@@ -109,8 +111,10 @@ Item {
                 Qt.quit()
             }
         } else {
-            // Exit this view
-            stackView.pop()
+            // Exit this view only if it is still the active stack page.
+            if (StackView.status === StackView.Active) {
+                stackView.pop()
+            }
 
             // Show the Qt window again after streaming
             window.visible = true

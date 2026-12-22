@@ -92,6 +92,11 @@ public:
     bool
     isDeletePending() const;
 
+    // Caller must hold this->lock. Records that a filtered/empty catalog
+    // observation could not confirm Direct Launch targets.
+    void
+    markCatalogContinuityBroken();
+
     // Returns the app catalog and its completeness flag from one consistent
     // lock acquisition so readers cannot pair an old completeness flag with a
     // newer list. Callers must not already hold this computer's write lock.

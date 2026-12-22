@@ -603,7 +603,8 @@ bool Session::populateDecoderProperties(SDL_Window* window)
 
 Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences,
                  bool resume, bool requireCompleteCatalog,
-                 quint64 directFetchCatalogGeneration)
+                 quint64 directFetchCatalogGeneration,
+                 bool automaticDirectLaunch)
     : m_Preferences(preferences ? preferences : StreamingPreferences::get()),
       m_IsFullScreen(m_Preferences->windowMode != StreamingPreferences::WM_WINDOWED || !WMUtils::isRunningDesktopEnvironment()),
       m_Computer(computer),
@@ -611,6 +612,7 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_Resume(resume),
       m_RequireCompleteCatalog(requireCompleteCatalog),
       m_DirectFetchCatalogGeneration(directFetchCatalogGeneration),
+      m_AutomaticDirectLaunch(automaticDirectLaunch),
       m_Window(nullptr),
       m_VideoDecoder(nullptr),
       m_DecoderLock(0),
@@ -1800,11 +1802,13 @@ bool Session::startConnectionAsync()
         emit displayLaunchError(tr("The app list changed before the session could start. Please try again."));
         return false;
     }
+    int exactIndex = -1;
     if (appListComplete) {
         int idMatches = 0;
         int idUuidMatches = 0;
         int exactMatches = 0;
-        for (const NvApp& candidate : backendApps) {
+        for (int i = 0; i < backendApps.size(); i++) {
+            const NvApp& candidate = backendApps.at(i);
             if (candidate.id != m_App.id) {
                 continue;
             }
@@ -1813,6 +1817,7 @@ bool Session::startConnectionAsync()
                 idUuidMatches++;
                 if (candidate.name == m_App.name) {
                     exactMatches++;
+                    exactIndex = i;
                 }
             }
         }
@@ -1827,6 +1832,12 @@ bool Session::startConnectionAsync()
             emit displayLaunchError(tr("The running application could not be identified unambiguously before the session could start. Please try again."));
             return false;
         }
+    }
+    if (m_AutomaticDirectLaunch &&
+            (!appListComplete || exactIndex < 0 ||
+             !backendApps.at(exactIndex).directLaunch)) {
+        emit displayLaunchError(tr("Automatic Direct Launch is no longer authorized for %1. Please try again.").arg(m_App.name));
+        return false;
     }
     const int expectedRunningAppId = m_Resume ? m_App.id : 0;
     if (runningAppId != expectedRunningAppId) {

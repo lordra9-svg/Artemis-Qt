@@ -165,6 +165,7 @@ private:
             // catalog generation even when cached rows/completeness are
             // unchanged so rejected refreshes invalidate prior authority tokens.
             changed = m_Computer->updateAppList(m_Computer->appList, false);
+            m_Computer->markCatalogContinuityBroken();
             ++m_Computer->catalogGeneration;
             return true;
         };
@@ -491,6 +492,9 @@ void ComputerManager::startPolling()
         m_MdnsBrowser = new QMdnsEngine::Browser(m_MdnsServer.data(), "_nvstream._tcp.local.");
         connect(m_MdnsBrowser, &QMdnsEngine::Browser::serviceAdded,
                 this, [this](const QMdnsEngine::Service& service) {
+            if (isShuttingDown()) {
+                return;
+            }
             qInfo() << "Discovered mDNS host:" << service.hostname();
 
             MdnsPendingComputer* pendingComputer = new MdnsPendingComputer(m_MdnsServer, service);
@@ -539,6 +543,11 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
 void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
                                                 QVector<QHostAddress>& addresses)
 {
+    if (isShuttingDown()) {
+        m_PendingResolution.removeOne(computer);
+        computer->deleteLater();
+        return;
+    }
     QHostAddress v6Global = getBestGlobalAddressV6(addresses);
     bool added = false;
 
@@ -1974,6 +1983,10 @@ private:
 
     void run()
     {
+        if (ComputerManager::isShuttingDown()) {
+            reportAddFailure(false);
+            return;
+        }
         NvHTTP http(m_Address, 0, QSslCertificate());
 
         qInfo() << "Processing new PC at" << m_Address.toString() << "from" << (m_Mdns ? "mDNS" : "user") << "with IPv6 address" << m_MdnsIpv6Address.toString();
@@ -2185,6 +2198,13 @@ private:
 
 void ComputerManager::addNewHost(NvAddress address, bool mdns, NvAddress mdnsIpv6Address)
 {
+    if (isShuttingDown()) {
+        qWarning() << "Ignoring host add during shutdown:" << address.toString();
+        if (!mdns) {
+            emit computerAddCompleted(false, false);
+        }
+        return;
+    }
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for serverinfo query to complete
     PendingAddTask* addTask = new PendingAddTask(this, address, mdnsIpv6Address, mdns);

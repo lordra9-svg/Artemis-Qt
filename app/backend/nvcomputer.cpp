@@ -185,7 +185,9 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         const bool matchedKnownUuid = !pref.uuid.isEmpty() &&
                 !app.uuid.isEmpty() && pref.uuid == app.uuid;
         pref.id = app.id;
-        if (pref.uuid.isEmpty() && !app.uuid.isEmpty() && appUuidCounts.value(app.uuid) == 1) {
+        if (!pref.directLaunchContinuityBroken &&
+                pref.uuid.isEmpty() && !app.uuid.isEmpty() &&
+                appUuidCounts.value(app.uuid) == 1) {
             pref.uuid = app.uuid;
         }
         if (matchedKnownUuid) {
@@ -751,6 +753,15 @@ bool NvComputer::isDeletePending() const
     return deleteRequested || deleteScheduled;
 }
 
+void NvComputer::markCatalogContinuityBroken()
+{
+    for (NvApp& pref : retainedAppPreferences) {
+        if (pref.directLaunch) {
+            pref.directLaunchContinuityBroken = true;
+        }
+    }
+}
+
 QVector<NvApp> NvComputer::snapshotAppList(bool* complete) const
 {
     QReadLocker readLocker(&lock);
@@ -1258,7 +1269,7 @@ bool NvComputer::setRetainedHiddenPreference(int appId,
             return;
         }
         pref.id = appId;
-        if (pref.uuid.isEmpty() &&
+        if (!pref.directLaunchContinuityBroken && pref.uuid.isEmpty() &&
                 canPreserveSelectedUuid(appList, liveUuidCounts, liveIdCounts,
                                         appId, appUuid)) {
             pref.uuid = appUuid;
@@ -1486,7 +1497,7 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
             return;
         }
         pref.id = appId;
-        if (pref.uuid.isEmpty() &&
+        if (!pref.directLaunchContinuityBroken && pref.uuid.isEmpty() &&
                 canPreserveSelectedUuid(appList, liveUuidCounts, liveIdCounts,
                                         appId, appUuid)) {
             pref.uuid = appUuid;
@@ -1557,8 +1568,8 @@ bool NvComputer::setRetainedDirectLaunchPreference(int appId,
         return false;
     }
 
-    bindTargetIdentity(updatedPreferences[targetIndex]);
     updatedPreferences[targetIndex].directLaunchContinuityBroken = false;
+    bindTargetIdentity(updatedPreferences[targetIndex]);
     for (int i = updatedPreferences.size() - 1; i >= 0; i--) {
         NvApp& pref = updatedPreferences[i];
         pref.directLaunch = i == targetIndex;
