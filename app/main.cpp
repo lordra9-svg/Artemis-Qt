@@ -831,6 +831,10 @@ int main(int argc, char *argv[])
 
     int err = app.exec();
 
+    // Prevent event processing during shutdown drain from launching new
+    // sessions while preserving cleanup/completion callbacks.
+    AppModel::setShuttingDown(true);
+
     // Give worker tasks time to properly exit. Process posted events so
     // queued quit-completion callbacks can schedule deferred host deletions,
     // then drain those worker tasks too before host settings are flushed.

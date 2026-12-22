@@ -1554,12 +1554,14 @@ public:
     PendingQuitTask(ComputerManager* computerManager, NvComputer* computer,
                     int expectedAppId, int requestId,
                     int replacementAppId, QString replacementAppUuid,
-                    QString replacementAppName, quint64 replacementCatalogGeneration)
+                    QString replacementAppName, quint64 replacementCatalogGeneration,
+                    bool replacementAllowIncompleteCatalog)
         : m_Computer(computer), m_ExpectedAppId(expectedAppId), m_RequestId(requestId),
           m_ReplacementAppId(replacementAppId),
           m_ReplacementAppUuid(std::move(replacementAppUuid)),
           m_ReplacementAppName(std::move(replacementAppName)),
-          m_ReplacementCatalogGeneration(replacementCatalogGeneration)
+          m_ReplacementCatalogGeneration(replacementCatalogGeneration),
+          m_ReplacementAllowIncompleteCatalog(replacementAllowIncompleteCatalog)
     {
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::handleQuitAppFailed);
@@ -1601,7 +1603,12 @@ private:
             quint64 catalogGeneration = 0;
             const QVector<NvApp> appList = m_Computer->snapshotAppList(
                         &appListComplete, nullptr, &catalogGeneration);
-            if (!appListComplete || catalogGeneration != m_ReplacementCatalogGeneration) {
+            if (!appListComplete) {
+                return m_ReplacementAllowIncompleteCatalog &&
+                        catalogGeneration == m_ReplacementCatalogGeneration;
+            }
+            if (!m_ReplacementAllowIncompleteCatalog &&
+                    catalogGeneration != m_ReplacementCatalogGeneration) {
                 return false;
             }
             int idMatches = 0;
@@ -1762,13 +1769,15 @@ private:
     QString m_ReplacementAppUuid;
     QString m_ReplacementAppName;
     quint64 m_ReplacementCatalogGeneration;
+    bool m_ReplacementAllowIncompleteCatalog;
 };
 
 int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
                                     int replacementAppId,
                                     QString replacementAppUuid,
                                     QString replacementAppName,
-                                    quint64 replacementCatalogGeneration)
+                                    quint64 replacementCatalogGeneration,
+                                    bool replacementAllowIncompleteCatalog)
 {
     int previousRequestId = 0;
     int requestId;
@@ -1790,7 +1799,8 @@ int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
     PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId, requestId,
                                                  replacementAppId, replacementAppUuid,
                                                  replacementAppName,
-                                                 replacementCatalogGeneration);
+                                                 replacementCatalogGeneration,
+                                                 replacementAllowIncompleteCatalog);
     QThreadPool::globalInstance()->start(quit);
 
     if (previousRequestId != 0 && previousRequestId != requestId) {

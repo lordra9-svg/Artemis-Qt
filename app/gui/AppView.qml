@@ -28,7 +28,7 @@ CenteredGridView {
 
     function launchDirectLaunchApp()
     {
-        if (!activated || showGames || showHiddenGames) {
+        if (!activated || showGames || showHiddenGames || appModel.isShuttingDown()) {
             return
         }
 
@@ -218,6 +218,9 @@ CenteredGridView {
 
         function launchOrResumeSelectedApp(quitExistingApp)
         {
+            if (appModel.isShuttingDown()) {
+                return false
+            }
             if (!appModel.isAppListComplete()) {
                 preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the app list could not be verified. Please try again later.").arg(model.name)
                 preferenceRejectedDialog.open()

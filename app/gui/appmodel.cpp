@@ -71,6 +71,18 @@ LiveAppResolution resolveLiveAppForSelection(const NvApp& selected, const QVecto
 
 } // namespace
 
+bool AppModel::s_ShuttingDown = false;
+
+void AppModel::setShuttingDown(bool shuttingDown)
+{
+    s_ShuttingDown = shuttingDown;
+}
+
+bool AppModel::isShuttingDown() const
+{
+    return s_ShuttingDown;
+}
+
 AppModel::AppModel(QObject *parent)
     : QAbstractListModel(parent)
 {
@@ -132,6 +144,10 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
                                           bool* catalogSnapshotMismatch,
                                           quint64* catalogGenerationOut)
 {
+    if (s_ShuttingDown) {
+        qWarning() << "Refusing to create a session during application shutdown";
+        return nullptr;
+    }
     // Authorize the launch against one locked backend snapshot rather than
     // the model's cached completeness flag, which may not have processed the
     // latest poller state yet.

@@ -320,6 +320,7 @@ void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps,
         }
         for (int j = 0; j < retained.size(); j++) {
             if (!matchedPref[j] && retained[j].uuid == uuid) {
+                retained[j].id = apps[i].id;
                 apps[i].hidden = retained[j].hidden;
                 apps[i].directLaunch = retained[j].directLaunch;
                 matchedPref[j] = 1;
@@ -327,6 +328,12 @@ void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps,
                 break;
             }
         }
+    }
+
+    // UUID matches may have changed retained IDs; recount before numeric fallback.
+    retainedIdCounts.clear();
+    for (const NvApp& pref : retained) {
+        retainedIdCounts[pref.id]++;
     }
 
     for (int i = 0; i < apps.size(); i++) {

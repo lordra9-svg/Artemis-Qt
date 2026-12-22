@@ -212,9 +212,7 @@ public:
                         m_HasSelectedApp = true;
                     }
                     m_SelectedFromDirectFetch = explicitlyFetched;
-                    if (explicitlyFetched) {
-                        m_SelectedCatalogGeneration = fetchBaselineGeneration;
-                    }
+                    m_SelectedCatalogGeneration = fetchBaselineGeneration;
                     m_TimeoutTimer->stop();
                     const int runningAppId = getCurrentGameId();
                     const bool selectedIsRunning = runningAppId != 0 && runningAppId == app.id;
@@ -251,7 +249,11 @@ public:
                     m_QuitRequestCompleted = false;
                     m_CompletedQuitRequestId = 0;
                     m_CompletedQuitError.clear();
-                    m_QuitRequestId = m_ComputerManager->quitRunningApp(m_Computer, m_QuitTargetAppId);
+                    m_QuitRequestId = m_ComputerManager->quitRunningApp(
+                                m_Computer, m_QuitTargetAppId,
+                                m_SelectedApp.id, m_SelectedApp.uuid, m_SelectedApp.name,
+                                m_SelectedCatalogGeneration,
+                                m_SelectedFromDirectFetch);
                     if (m_QuitRequestId == 0) {
                         m_AwaitingQuitCompletion = false;
                         setState(StateFailure);

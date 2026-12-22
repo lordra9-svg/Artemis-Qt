@@ -27,6 +27,10 @@ class AppModel : public QAbstractListModel
 public:
     explicit AppModel(QObject *parent = nullptr);
 
+    static void setShuttingDown(bool shuttingDown);
+
+    Q_INVOKABLE bool isShuttingDown() const;
+
     // Must be called before any QAbstractListModel functions
     Q_INVOKABLE void initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames);
 
@@ -99,6 +103,7 @@ private:
     QVector<KeptVisibleHiddenApp> m_KeptVisibleHiddenApps;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
+    static bool s_ShuttingDown;
     bool m_AllAppsComplete = false;
     bool m_DirectLaunchPending = false;
     bool m_HasReplacementAuthorization = false;
