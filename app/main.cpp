@@ -834,21 +834,27 @@ int main(int argc, char *argv[])
     // Give worker tasks time to properly exit. Process posted events so
     // queued quit-completion callbacks can schedule deferred host deletions,
     // then drain those worker tasks too before host settings are flushed.
+    // After the soft 30s deadline, keep draining: returning while a worker
+    // still references ComputerManager/NvComputer would be a use-after-free
+    // once the QML engine destroys its singletons.
     QThreadPool* shutdownPool = QThreadPool::globalInstance();
     QElapsedTimer shutdownWait;
     shutdownWait.start();
-    while (shutdownWait.elapsed() < 30000) {
+    bool shutdownTimeoutReported = false;
+    for (;;) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-        if (!shutdownPool->waitForDone(50)) {
-            continue;
+        bool poolIdle = shutdownPool->waitForDone(50);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (poolIdle && shutdownPool->waitForDone(0)) {
+            // One more event pass for callbacks queued during pool drain.
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 0);
+            if (shutdownPool->waitForDone(0)) {
+                break;
+            }
         }
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-        if (!shutdownPool->waitForDone(50)) {
-            continue;
-        }
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-        if (shutdownPool->waitForDone(0)) {
-            break;
+        if (!shutdownTimeoutReported && shutdownWait.elapsed() >= 30000) {
+            qWarning() << "Worker pool still active during shutdown; waiting for safe completion";
+            shutdownTimeoutReported = true;
         }
     }
 
