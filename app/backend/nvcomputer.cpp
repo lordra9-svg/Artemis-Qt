@@ -40,6 +40,34 @@
 
 namespace {
 
+bool appListRowLess(const NvApp& app1, const NvApp& app2)
+{
+    const QString name1 = app1.name.toLower();
+    const QString name2 = app2.name.toLower();
+    if (name1 != name2) {
+        return name1 < name2;
+    }
+    if (app1.name != app2.name) {
+        return app1.name < app2.name;
+    }
+    if (app1.id != app2.id) {
+        return app1.id < app2.id;
+    }
+    if (app1.uuid != app2.uuid) {
+        return app1.uuid < app2.uuid;
+    }
+    if (app1.hdrSupported != app2.hdrSupported) {
+        return app1.hdrSupported < app2.hdrSupported;
+    }
+    if (app1.isAppCollectorGame != app2.isAppCollectorGame) {
+        return app1.isAppCollectorGame < app2.isAppCollectorGame;
+    }
+    if (app1.hidden != app2.hidden) {
+        return app1.hidden < app2.hidden;
+    }
+    return app1.directLaunch < app2.directLaunch;
+}
+
 // GameStream host catalog identity contract:
 // - A unique non-empty UUID identifies an app when present.
 // - When UUID is absent/ambiguous, the host numeric app ID is the identity
@@ -711,9 +739,7 @@ QVector<NvApp> NvComputer::snapshotAppList(bool* complete, int* runningAppId,
 
 void NvComputer::sortAppList()
 {
-    std::stable_sort(appList.begin(), appList.end(), [](const NvApp& app1, const NvApp& app2) {
-       return app1.name.toLower() < app2.name.toLower();
-    });
+    std::stable_sort(appList.begin(), appList.end(), appListRowLess);
 }
 
 NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
@@ -1542,11 +1568,10 @@ bool NvComputer::updateAppList(QVector<NvApp> newAppList, bool catalogComplete) 
     const QVector<NvApp> oldRetainedAppPreferences = retainedAppPreferences;
     const bool oldAppListComplete = appListComplete;
 
-    // Normalize incoming rows to the same sorted order as the stored catalog
-    // so server-order-only changes do not advance catalogGeneration.
-    std::stable_sort(newAppList.begin(), newAppList.end(), [](const NvApp& app1, const NvApp& app2) {
-        return app1.name.toLower() < app2.name.toLower();
-    });
+    // Normalize incoming rows to the same deterministic order as the stored
+    // catalog so server-order-only changes (including same-name rows) do not
+    // advance catalogGeneration.
+    std::stable_sort(newAppList.begin(), newAppList.end(), appListRowLess);
 
     syncRetainedAppPreferences(retainedAppPreferences, appList, appListComplete);
     applyRetainedAppPreferences(retainedAppPreferences, newAppList, catalogComplete);
