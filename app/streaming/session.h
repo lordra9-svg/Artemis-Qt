@@ -162,6 +162,8 @@ signals:
 
     void displayLaunchWarning(QString text);
 
+    void quitVerificationStarting();
+
     void quitStarting();
 
     void sessionFinished(int portTestResult);

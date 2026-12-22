@@ -61,6 +61,18 @@ Item {
         console.warn(text)
     }
 
+    function quitVerificationStarting()
+    {
+        // Restore the window and progress UI after connectionStarted() hid it.
+        window.visible = true
+        spinnerTimer.stop()
+        stageSpinner.visible = true
+        stageSpinner.running = true
+        stageLabel.visible = true
+        stageLabel.text = qsTr("Quitting %1...").arg(appName)
+        hintText.visible = false
+    }
+
     function quitStarting()
     {
         // Avoid the push transition animation
@@ -143,6 +155,7 @@ Item {
         session.connectionStarted.connect(connectionStarted)
         session.displayLaunchError.connect(displayLaunchError)
         session.displayLaunchWarning.connect(displayLaunchWarning)
+        session.quitVerificationStarting.connect(quitVerificationStarting)
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
         session.readyForDeletion.connect(sessionReadyForDeletion)

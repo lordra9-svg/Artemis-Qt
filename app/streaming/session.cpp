@@ -1395,6 +1395,10 @@ private:
         // this session's launched app. Same-ID successors cannot be
         // distinguished because server-info only exposes currentgame.
         if (shouldQuit) {
+            // Restore user-visible progress before the potentially slow host
+            // verification request, without switching away from StreamSegue.
+            emit m_Session->quitVerificationStarting();
+
             NvHTTP http(m_Session->m_Computer);
 
             bool hostOwnsLaunchedApp = false;

@@ -191,6 +191,12 @@ public:
                         return;
                     }
                 } else {
+                    if (countAppNameMatches(appList) > 1) {
+                        setState(StateFailure);
+                        m_TimeoutTimer->stop();
+                        emit q->failed(QObject::tr("Unable to launch %1 because multiple applications share its name").arg(m_AppName));
+                        return;
+                    }
                     index = getAppIndex(appList);
                     if (index < 0 && explicitlyFetched) {
                         setState(StateFailure);
@@ -438,6 +444,17 @@ public:
                                  int selectedIndex) const
     {
         return getUniqueAppIndexForId(appList, runningAppId) == selectedIndex;
+    }
+
+    int countAppNameMatches(const QVector<NvApp>& appList) const
+    {
+        int matches = 0;
+        for (const NvApp& app : appList) {
+            if (app.name.toLower() == m_AppName.toLower()) {
+                matches++;
+            }
+        }
+        return matches;
     }
 
     int getAppIndex(const QVector<NvApp>& appList) const
