@@ -678,6 +678,12 @@ bool NvComputer::isAppListComplete() const
     return appListComplete;
 }
 
+bool NvComputer::isDeletePending() const
+{
+    QReadLocker readLocker(&lock);
+    return deleteRequested || deleteScheduled;
+}
+
 QVector<NvApp> NvComputer::snapshotAppList(bool* complete) const
 {
     QReadLocker readLocker(&lock);

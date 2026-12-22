@@ -2106,13 +2106,7 @@ private:
             }
 
             if (existingComputer != nullptr) {
-                bool deletionPending = false;
-                {
-                    QReadLocker hostLock(&existingComputer->lock);
-                    deletionPending = existingComputer->deleteRequested ||
-                            existingComputer->deleteScheduled;
-                }
-                if (deletionPending) {
+                if (existingComputer->isDeletePending()) {
                     m_ComputerManager->m_Lock.unlock();
                     qWarning() << "Rejecting add for host pending deletion:" << newComputer->name;
                     if (!m_Mdns) {

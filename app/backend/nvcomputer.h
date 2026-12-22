@@ -89,6 +89,9 @@ public:
     bool
     isAppListComplete() const;
 
+    bool
+    isDeletePending() const;
+
     // Returns the app catalog and its completeness flag from one consistent
     // lock acquisition so readers cannot pair an old completeness flag with a
     // newer list. Callers must not already hold this computer's write lock.
