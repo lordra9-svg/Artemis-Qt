@@ -426,6 +426,7 @@ NvHTTP::getDisplayModeList(QString serverInfo, bool* complete)
     QString fieldName;
     QString fieldText;
     int fieldDepth = -1;
+    bool recordValid = true;
     auto isModeField = [](const QString& field) {
         return field == QString("Width") ||
                field == QString("Height") ||
@@ -451,6 +452,7 @@ NvHTTP::getDisplayModeList(QString serverInfo, bool* complete)
                 }
                 modes.append(NvDisplayMode());
                 currentModeDepth = depth;
+                recordValid = true;
                 seenModeFields.clear();
                 fieldName.clear();
                 fieldText.clear();
@@ -477,10 +479,13 @@ NvHTTP::getDisplayModeList(QString serverInfo, bool* complete)
                     bool ok = false;
                     const int value = fieldText.toInt(&ok);
                     if (!ok) {
-                        qWarning() << "Invalid display mode field value in XML:" << fieldName;
-                        throw std::runtime_error("Invalid display mode XML");
+                        // Malformed field values invalidate only this record;
+                        // keep consuming its fields and drop it at the end.
+                        qWarning() << "Invalid display mode field value in XML:"
+                                   << fieldName << fieldText;
+                        recordValid = false;
                     }
-                    if (fieldName == QString("Width")) {
+                    else if (fieldName == QString("Width")) {
                         modes.last().width = value;
                     }
                     else if (fieldName == QString("Height")) {
@@ -495,14 +500,15 @@ NvHTTP::getDisplayModeList(QString serverInfo, bool* complete)
                 fieldDepth = -1;
             }
             if (currentModeDepth == depth) {
-                if (!modes.isEmpty() && !isValidMode(modes.last())) {
-                    qWarning() << "Skipping incomplete display mode in XML";
+                if (!modes.isEmpty() && (!recordValid || !isValidMode(modes.last()))) {
+                    qWarning() << "Skipping invalid or incomplete display mode in XML";
                     modes.removeLast();
                     if (complete != nullptr) {
                         *complete = false;
                     }
                 }
                 currentModeDepth = -1;
+                recordValid = true;
             }
             --depth;
         }
@@ -540,6 +546,7 @@ NvHTTP::getAppList(bool* complete)
     QString fieldName;
     QString fieldText;
     int fieldDepth = -1;
+    bool recordValid = true;
     auto isAppField = [](const QString& field) {
         return field == QString("AppTitle") ||
                field == QString("ID") ||
@@ -563,6 +570,7 @@ NvHTTP::getAppList(bool* complete)
                 }
                 apps.append(NvApp());
                 currentAppDepth = depth;
+                recordValid = true;
                 seenAppFields.clear();
                 fieldName.clear();
                 fieldText.clear();
@@ -599,10 +607,13 @@ NvHTTP::getAppList(bool* complete)
                              fieldName == QString("IsAppCollectorGame")) {
                         const QString flagValue = fieldText.trimmed();
                         if (flagValue != QString("0") && flagValue != QString("1")) {
-                            qWarning() << "Invalid applist flag value in XML:" << fieldName << flagValue;
-                            throw std::runtime_error("Invalid applist XML");
+                            // Invalid flag invalidates only this app record;
+                            // keep consuming the record and drop it at the end.
+                            qWarning() << "Invalid applist flag value in XML:"
+                                       << fieldName << flagValue;
+                            recordValid = false;
                         }
-                        if (fieldName == QString("IsHdrSupported")) {
+                        else if (fieldName == QString("IsHdrSupported")) {
                             apps.last().hdrSupported = flagValue == QString("1");
                         }
                         else {
@@ -615,14 +626,15 @@ NvHTTP::getAppList(bool* complete)
                 fieldDepth = -1;
             }
             if (currentAppDepth == depth) {
-                if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Skipping incomplete app in applist XML";
+                if (!apps.isEmpty() && (!recordValid || !apps.last().isInitialized())) {
+                    qWarning() << "Skipping invalid or incomplete app in applist XML";
                     apps.removeLast();
                     if (complete != nullptr) {
                         *complete = false;
                     }
                 }
                 currentAppDepth = -1;
+                recordValid = true;
             }
             --depth;
         }

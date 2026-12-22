@@ -5,6 +5,8 @@ import ComputerManager 1.0
 import Session 1.0
 
 Item {
+    id: quitSegue
+
     property string appName
     property var quitRunningAppFn
     property var quitResultFn
@@ -14,6 +16,15 @@ Item {
     property int requestId: 0
 
     property string stageText : qsTr("Quitting %1...").arg(appName)
+
+    function dismissIfOwned()
+    {
+        // A CLI session shift can push StreamSegue before this completion
+        // handler runs; never pop a page this QuitSegue no longer owns.
+        if (StackView.status === StackView.Active && stackView.currentItem === quitSegue) {
+            stackView.pop()
+        }
+    }
 
     function quitAppCompleted(completedRequestId, error)
     {
@@ -40,7 +51,7 @@ Item {
                     errorDialog.text = qsTr("Unable to launch %1 after quitting because the application list could not be verified. Please try again.").arg(nextAppName)
                     errorDialog.open()
                     console.error(errorDialog.text)
-                    stackView.pop()
+                    dismissIfOwned()
                     return
                 }
                 nextSession = refreshedSession
@@ -50,8 +61,8 @@ Item {
             stackView.replace(segue)
         }
         else {
-            // Exit this view
-            stackView.pop()
+            // Exit this view only if it still owns the active stack page.
+            dismissIfOwned()
         }
     }
 
@@ -73,7 +84,7 @@ Item {
                 errorDialog.text = qsTr("Unable to quit %1 because the quit request could not be started.").arg(appName)
                 errorDialog.open()
                 console.error(errorDialog.text)
-                stackView.pop()
+                dismissIfOwned()
                 return
             }
             if (quitResultFn) {

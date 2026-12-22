@@ -324,44 +324,43 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
     // fresh authoritative fetch for the exact replacement identity instead of
     // leaving the prepared Session to reject with no recovery path.
     NvApp fetchedSelected;
+    bool fetchedAuthoritative = false;
     try {
         NvHTTP http(m_Computer);
         bool fetchedComplete = false;
         const QVector<NvApp> fetchedApps = http.getAppList(&fetchedComplete);
-        if (!fetchedComplete || fetchedApps.isEmpty() ||
-                !ComputerManager::isAppListAdmissible(fetchedApps, m_Computer->apolloVersion)) {
-            return nullptr;
-        }
-
-        int idMatches = 0;
-        int idUuidMatches = 0;
-        int exactMatches = 0;
-        int exactIndex = -1;
-        for (int i = 0; i < fetchedApps.size(); i++) {
-            const NvApp& candidate = fetchedApps.at(i);
-            if (candidate.id != appId) {
-                continue;
-            }
-            idMatches++;
-            if (candidate.uuid == appUuid) {
-                idUuidMatches++;
-                if (candidate.name == appName) {
-                    exactMatches++;
-                    exactIndex = i;
+        if (fetchedComplete && !fetchedApps.isEmpty() &&
+                ComputerManager::isAppListAdmissible(fetchedApps, m_Computer->apolloVersion)) {
+            int idMatches = 0;
+            int idUuidMatches = 0;
+            int exactMatches = 0;
+            int exactIndex = -1;
+            for (int i = 0; i < fetchedApps.size(); i++) {
+                const NvApp& candidate = fetchedApps.at(i);
+                if (candidate.id != appId) {
+                    continue;
+                }
+                idMatches++;
+                if (candidate.uuid == appUuid) {
+                    idUuidMatches++;
+                    if (candidate.name == appName) {
+                        exactMatches++;
+                        exactIndex = i;
+                    }
                 }
             }
+            const bool uniquelyAddressable = !appUuid.isEmpty()
+                    ? idUuidMatches == 1
+                    : idMatches == 1;
+            if (exactMatches == 1 && uniquelyAddressable) {
+                fetchedSelected = fetchedApps.at(exactIndex);
+                fetchedAuthoritative = true;
+            }
         }
-        const bool uniquelyAddressable = !appUuid.isEmpty()
-                ? idUuidMatches == 1
-                : idMatches == 1;
-        if (exactMatches != 1 || !uniquelyAddressable) {
-            return nullptr;
-        }
-        fetchedSelected = fetchedApps.at(exactIndex);
     } catch (const std::exception&) {
-        return nullptr;
+        fetchedAuthoritative = false;
     } catch (...) {
-        return nullptr;
+        fetchedAuthoritative = false;
     }
 
     bool nowComplete = false;
@@ -374,12 +373,11 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
     }
     if (nowComplete) {
         // A polling refresh may have made the shared catalog authoritative
-        // while the independent fetch was in flight, advancing generation.
-        // Revalidate the exact identity against that locked snapshot rather
-        // than the model's possibly stale visible row cache.
+        // while the independent fetch was in flight (or after it failed), so
+        // revalidate exact identity against that locked snapshot.
         return createFromCompleteSnapshot(nowApps, nowRunningAppId, nowGeneration);
     }
-    if (nowGeneration != baselineGeneration) {
+    if (!fetchedAuthoritative || nowGeneration != baselineGeneration) {
         return nullptr;
     }
 
