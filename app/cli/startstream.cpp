@@ -172,9 +172,10 @@ public:
                     m_Computer->snapshotAppList(&currentCatalogComplete, nullptr,
                                                 &currentCatalogGeneration);
                     if (currentCatalogGeneration != fetchBaselineGeneration) {
-                        // The shared catalog changed while fetching; wait for
-                        // a fresh notification instead of adopting a newer
-                        // generation as the direct-fetch baseline.
+                        // The shared catalog changed while fetching. Queue a
+                        // fresh selection attempt after this event returns
+                        // instead of adopting a newer generation as baseline.
+                        scheduleSelectionRetry();
                         return;
                     }
                     explicitlyFetched = true;
@@ -287,6 +288,17 @@ public:
             }
             break;
         }
+    }
+
+    void scheduleSelectionRetry()
+    {
+        Q_Q(Launcher);
+        QTimer::singleShot(0, q, [this]() {
+            if (m_State == StateSeekApp) {
+                Event updated(Event::ComputerUpdated);
+                handleEvent(updated);
+            }
+        });
     }
 
     void launchPostQuitSelectedApp()

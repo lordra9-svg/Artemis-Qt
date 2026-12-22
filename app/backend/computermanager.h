@@ -238,7 +238,11 @@ public:
 
     void pairHostWithOTP(NvComputer* computer, QString pin, QString passphrase);
 
-    int quitRunningApp(NvComputer* computer, int expectedAppId);
+    int quitRunningApp(NvComputer* computer, int expectedAppId,
+                       int replacementAppId = 0,
+                       QString replacementAppUuid = QString(),
+                       QString replacementAppName = QString(),
+                       quint64 replacementCatalogGeneration = 0);
 
     QVector<NvComputer*> getComputers();
 

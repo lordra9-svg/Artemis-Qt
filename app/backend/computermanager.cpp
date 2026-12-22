@@ -18,6 +18,7 @@
 
 #include <memory>
 #include <random>
+#include <utility>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/bio.h>
@@ -1551,8 +1552,14 @@ class PendingQuitTask : public QObject, public QRunnable
 
 public:
     PendingQuitTask(ComputerManager* computerManager, NvComputer* computer,
-                    int expectedAppId, int requestId)
-        : m_Computer(computer), m_ExpectedAppId(expectedAppId), m_RequestId(requestId)
+                    int expectedAppId, int requestId,
+                    int replacementAppId, QString replacementAppUuid,
+                    QString replacementAppName, quint64 replacementCatalogGeneration)
+        : m_Computer(computer), m_ExpectedAppId(expectedAppId), m_RequestId(requestId),
+          m_ReplacementAppId(replacementAppId),
+          m_ReplacementAppUuid(std::move(replacementAppUuid)),
+          m_ReplacementAppName(std::move(replacementAppName)),
+          m_ReplacementCatalogGeneration(replacementCatalogGeneration)
     {
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::handleQuitAppFailed);
@@ -1585,6 +1592,37 @@ private:
             QReadLocker lock(&m_Computer->lock);
             return m_Computer->pendingQuit &&
                     m_Computer->pendingQuitRequestId == m_RequestId;
+        };
+        auto replacementStillAuthorized = [&]() {
+            if (m_ReplacementAppId == 0) {
+                return true;
+            }
+            bool appListComplete = false;
+            quint64 catalogGeneration = 0;
+            const QVector<NvApp> appList = m_Computer->snapshotAppList(
+                        &appListComplete, nullptr, &catalogGeneration);
+            if (!appListComplete || catalogGeneration != m_ReplacementCatalogGeneration) {
+                return false;
+            }
+            int idMatches = 0;
+            int idUuidMatches = 0;
+            int exactMatches = 0;
+            for (const NvApp& candidate : appList) {
+                if (candidate.id != m_ReplacementAppId) {
+                    continue;
+                }
+                idMatches++;
+                if (candidate.uuid == m_ReplacementAppUuid) {
+                    idUuidMatches++;
+                    if (candidate.name == m_ReplacementAppName) {
+                        exactMatches++;
+                    }
+                }
+            }
+            const bool uniquelyAddressable = !m_ReplacementAppUuid.isEmpty()
+                    ? idUuidMatches == 1
+                    : idMatches == 1;
+            return exactMatches == 1 && uniquelyAddressable;
         };
 
         try {
@@ -1622,6 +1660,11 @@ private:
                 reportFailure(tr("The running application changed before it could be quit. Please try again."));
             };
 
+            if (!replacementStillAuthorized()) {
+                reportFailure(tr("The selected application could not be verified before quitting."));
+                return;
+            }
+
             quint64 verifiedGeneration = 0;
             quint64 verifiedIdleTimestamp = 0;
 
@@ -1645,6 +1688,10 @@ private:
                 return;
             } else {
                 if (!ownsPendingRequest()) {
+                    return;
+                }
+                if (!replacementStillAuthorized()) {
+                    reportFailure(tr("The selected application could not be verified before quitting."));
                     return;
                 }
                 http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
@@ -1711,9 +1758,17 @@ private:
     NvComputer* m_Computer;
     int m_ExpectedAppId;
     int m_RequestId;
+    int m_ReplacementAppId;
+    QString m_ReplacementAppUuid;
+    QString m_ReplacementAppName;
+    quint64 m_ReplacementCatalogGeneration;
 };
 
-int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
+int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
+                                    int replacementAppId,
+                                    QString replacementAppUuid,
+                                    QString replacementAppName,
+                                    quint64 replacementCatalogGeneration)
 {
     int previousRequestId = 0;
     int requestId;
@@ -1732,7 +1787,10 @@ int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId)
         ++computer->activeQuitTasks;
     }
 
-    PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId, requestId);
+    PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId, requestId,
+                                                 replacementAppId, replacementAppUuid,
+                                                 replacementAppName,
+                                                 replacementCatalogGeneration);
     QThreadPool::globalInstance()->start(quit);
 
     if (previousRequestId != 0 && previousRequestId != requestId) {

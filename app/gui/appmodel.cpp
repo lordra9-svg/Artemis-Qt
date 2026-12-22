@@ -129,14 +129,20 @@ QString AppModel::getRunningAppUuid()
 }
 
 Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp,
-                                          bool* catalogSnapshotMismatch)
+                                          bool* catalogSnapshotMismatch,
+                                          quint64* catalogGenerationOut)
 {
     // Authorize the launch against one locked backend snapshot rather than
     // the model's cached completeness flag, which may not have processed the
     // latest poller state yet.
     bool appListComplete = false;
     int runningAppId = 0;
-    const QVector<NvApp> liveApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId);
+    quint64 catalogGeneration = 0;
+    const QVector<NvApp> liveApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId,
+                                                                &catalogGeneration);
+    if (catalogGenerationOut != nullptr) {
+        *catalogGenerationOut = catalogGeneration;
+    }
     if (catalogSnapshotMismatch != nullptr) {
         *catalogSnapshotMismatch = !appListComplete || liveApps != m_AllApps;
     }
@@ -227,7 +233,18 @@ Session* AppModel::createSessionForAppIdentity(int appId, QString appUuid, QStri
 
     // This is the quit-then-launch path: the old app is validated and quit by
     // QuitSegue after this next session has been constructed.
-    return createVerifiedSession(row, true);
+    quint64 catalogGeneration = 0;
+    Session* session = createVerifiedSession(row, true, nullptr, &catalogGeneration);
+    if (!session) {
+        m_HasReplacementAuthorization = false;
+        return nullptr;
+    }
+    m_HasReplacementAuthorization = true;
+    m_ReplacementAppId = appId;
+    m_ReplacementAppUuid = appUuid;
+    m_ReplacementAppName = appName;
+    m_ReplacementCatalogGeneration = catalogGeneration;
+    return session;
 }
 
 bool AppModel::isRunningAppIdentity(int appId, QString appUuid, QString appName) const
@@ -384,6 +401,17 @@ QHash<int, QByteArray> AppModel::roleNames() const
 int AppModel::quitRunningApp(int expectedAppId)
 {
     return m_ComputerManager->quitRunningApp(m_Computer, expectedAppId);
+}
+
+int AppModel::quitRunningAppForSwitch(int expectedAppId)
+{
+    if (!m_HasReplacementAuthorization) {
+        return 0;
+    }
+    return m_ComputerManager->quitRunningApp(
+                m_Computer, expectedAppId,
+                m_ReplacementAppId, m_ReplacementAppUuid,
+                m_ReplacementAppName, m_ReplacementCatalogGeneration);
 }
 
 bool AppModel::matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,

@@ -831,9 +831,26 @@ int main(int argc, char *argv[])
 
     int err = app.exec();
 
-    // Give worker tasks time to properly exit. Fixes PendingQuitTask
-    // sometimes freezing and blocking process exit.
-    QThreadPool::globalInstance()->waitForDone(30000);
+    // Give worker tasks time to properly exit. Process posted events so
+    // queued quit-completion callbacks can schedule deferred host deletions,
+    // then drain those worker tasks too before host settings are flushed.
+    QThreadPool* shutdownPool = QThreadPool::globalInstance();
+    QElapsedTimer shutdownWait;
+    shutdownWait.start();
+    while (shutdownWait.elapsed() < 30000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (!shutdownPool->waitForDone(50)) {
+            continue;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (!shutdownPool->waitForDone(50)) {
+            continue;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (shutdownPool->waitForDone(0)) {
+            break;
+        }
+    }
 
     // Restore the default logger for all libraries before shutting down ours
 #if SDL_VERSION_ATLEAST(3, 0, 0)

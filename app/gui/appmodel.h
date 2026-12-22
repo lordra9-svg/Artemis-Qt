@@ -50,6 +50,8 @@ public:
 
     Q_INVOKABLE int quitRunningApp(int expectedAppId);
 
+    Q_INVOKABLE int quitRunningAppForSwitch(int expectedAppId);
+
     Q_INVOKABLE bool setAppHidden(int appIndex, bool hidden);
 
     Q_INVOKABLE bool setAppDirectLaunch(int appIndex, bool directLaunch);
@@ -79,7 +81,8 @@ private:
     bool updateAppList(QVector<NvApp> newList, bool appListComplete);
 
     Session* createVerifiedSession(const NvApp& selectedApp, bool allowDifferentRunningApp = false,
-                                   bool* catalogSnapshotMismatch = nullptr);
+                                   bool* catalogSnapshotMismatch = nullptr,
+                                   quint64* catalogGenerationOut = nullptr);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 
@@ -98,4 +101,9 @@ private:
     bool m_ShowHiddenGames;
     bool m_AllAppsComplete = false;
     bool m_DirectLaunchPending = false;
+    bool m_HasReplacementAuthorization = false;
+    int m_ReplacementAppId = 0;
+    QString m_ReplacementAppUuid;
+    QString m_ReplacementAppName;
+    quint64 m_ReplacementCatalogGeneration = 0;
 };
