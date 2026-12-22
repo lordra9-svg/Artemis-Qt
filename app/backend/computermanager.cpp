@@ -165,7 +165,8 @@ private:
             // catalog generation even when cached rows/completeness are
             // unchanged so rejected refreshes invalidate prior authority tokens.
             changed = m_Computer->updateAppList(m_Computer->appList, false);
-            m_Computer->markCatalogContinuityBroken();
+            const bool continuityChanged = m_Computer->markCatalogContinuityBroken();
+            changed = changed || continuityChanged;
             ++m_Computer->catalogGeneration;
             return true;
         };

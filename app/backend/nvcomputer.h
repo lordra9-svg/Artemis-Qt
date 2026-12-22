@@ -93,8 +93,9 @@ public:
     isDeletePending() const;
 
     // Caller must hold this->lock. Records that a filtered/empty catalog
-    // observation could not confirm Direct Launch targets.
-    void
+    // observation could not confirm Direct Launch targets; returns true if
+    // any retained preference state changed.
+    bool
     markCatalogContinuityBroken();
 
     // Returns the app catalog and its completeness flag from one consistent

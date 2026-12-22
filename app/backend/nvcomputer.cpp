@@ -753,13 +753,16 @@ bool NvComputer::isDeletePending() const
     return deleteRequested || deleteScheduled;
 }
 
-void NvComputer::markCatalogContinuityBroken()
+bool NvComputer::markCatalogContinuityBroken()
 {
+    bool changed = false;
     for (NvApp& pref : retainedAppPreferences) {
-        if (pref.directLaunch) {
+        if (pref.directLaunch && !pref.directLaunchContinuityBroken) {
             pref.directLaunchContinuityBroken = true;
+            changed = true;
         }
     }
+    return changed;
 }
 
 QVector<NvApp> NvComputer::snapshotAppList(bool* complete) const
