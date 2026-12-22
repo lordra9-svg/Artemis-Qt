@@ -84,6 +84,10 @@ Item {
 
         if (quitAfter) {
             if (streamSegueErrorDialog.text) {
+                // Show the Qt window again so the warning dialog is visible
+                // before waiting for acknowledgement and exit.
+                window.visible = true
+
                 // Quit when the error dialog is acknowledged
                 streamSegueErrorDialog.quitAfter = true
                 streamSegueErrorDialog.open()
