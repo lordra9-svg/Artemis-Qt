@@ -1542,6 +1542,12 @@ bool NvComputer::updateAppList(QVector<NvApp> newAppList, bool catalogComplete) 
     const QVector<NvApp> oldRetainedAppPreferences = retainedAppPreferences;
     const bool oldAppListComplete = appListComplete;
 
+    // Normalize incoming rows to the same sorted order as the stored catalog
+    // so server-order-only changes do not advance catalogGeneration.
+    std::stable_sort(newAppList.begin(), newAppList.end(), [](const NvApp& app1, const NvApp& app2) {
+        return app1.name.toLower() < app2.name.toLower();
+    });
+
     syncRetainedAppPreferences(retainedAppPreferences, appList, appListComplete);
     applyRetainedAppPreferences(retainedAppPreferences, newAppList, catalogComplete);
 

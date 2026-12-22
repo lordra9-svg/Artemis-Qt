@@ -1378,11 +1378,8 @@ private:
                 (m_Session->m_Preferences->quitAppAfter ||
                  m_Session->m_ShouldExitAfterQuit);
 
-        // Notify the UI
-        if (shouldQuit) {
-            emit m_Session->quitStarting();
-        }
-        else {
+        // Notify the UI only when no quit verification is needed yet.
+        if (!shouldQuit) {
             emit m_Session->sessionFinished(m_Session->m_PortTestResults);
         }
 
@@ -1424,9 +1421,16 @@ private:
                            << "because the running app could not be verified:" << e.what();
             }
 
-            if (quitVerificationFailed && !quitWarning.isEmpty()) {
+            if (quitVerificationFailed) {
+                // Keep StreamSegue active so the existing error dialog can
+                // surface the warning before any automatic quit/exit. Do not
+                // emit quitStarting or quit immediately on an unconfirmed stop.
                 emit m_Session->displayLaunchError(quitWarning);
+                emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+                return;
             }
+
+            emit m_Session->quitStarting();
 
             // Logging is already done inside NvHTTP
             if (hostOwnsLaunchedApp) {
