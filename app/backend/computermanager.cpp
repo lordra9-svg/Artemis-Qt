@@ -161,8 +161,11 @@ private:
         auto markCatalogIncomplete = [&]() {
             // Keep cached display rows, but make them non-authoritative so
             // stale Direct Launch/manual launch and preference edits are
-            // blocked until a complete catalog is accepted.
+            // blocked until a complete catalog is accepted. Advance the
+            // catalog generation even when cached rows/completeness are
+            // unchanged so rejected refreshes invalidate prior authority tokens.
             changed = m_Computer->updateAppList(m_Computer->appList, false);
+            ++m_Computer->catalogGeneration;
             return true;
         };
 
@@ -256,6 +259,23 @@ signals:
 private:
     NvComputer* m_Computer;
 };
+
+bool ComputerManager::s_ShuttingDown = false;
+
+void ComputerManager::setShuttingDown(bool shuttingDown)
+{
+    s_ShuttingDown = shuttingDown;
+}
+
+bool ComputerManager::isShuttingDown()
+{
+    return s_ShuttingDown;
+}
+
+bool ComputerManager::isApplicationShuttingDown() const
+{
+    return s_ShuttingDown;
+}
 
 ComputerManager::ComputerManager(StreamingPreferences* prefs)
     : m_Prefs(prefs),
@@ -700,8 +720,16 @@ QVector<NvComputer*> ComputerManager::getComputers()
 {
     QReadLocker lock(&m_Lock);
 
-    // Return a sorted host list
-    auto hosts = QVector<NvComputer*>::fromList(m_KnownHosts.values());
+    // Return a sorted live host list, hiding hosts retained only for
+    // in-flight quit/deletion workers.
+    QVector<NvComputer*> hosts;
+    for (NvComputer* host : m_KnownHosts) {
+        QReadLocker hostLock(&host->lock);
+        if (host->deleteRequested || host->deleteScheduled) {
+            continue;
+        }
+        hosts.append(host);
+    }
     std::stable_sort(hosts.begin(), hosts.end(), [](const NvComputer* host1, const NvComputer* host2) {
         return host1->name.toLower() < host2->name.toLower();
     });

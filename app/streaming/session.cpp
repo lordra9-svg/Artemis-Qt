@@ -3,6 +3,7 @@
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
 #include "backend/quickmenumanager.h"
+#include "backend/computermanager.h"
 #include "backend/servercommandmanager.h"
 #include "backend/clipboardmanager.h"
 
@@ -1971,6 +1972,9 @@ public:
 
 void Session::exec(QWindow* qtWindow)
 {
+    if (ComputerManager::isShuttingDown()) {
+        return;
+    }
     m_QtWindow = qtWindow;
 
     // Use a separate thread for the streaming session on X11 or Wayland

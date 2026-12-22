@@ -4,6 +4,7 @@ import QtQuick.Window 2.2
 
 import SdlGamepadKeyNavigation 1.0
 import Session 1.0
+import ComputerManager 1.0
 
 Item {
     property Session session
@@ -124,6 +125,9 @@ Item {
     }
 
     StackView.onActivated: {
+        if (ComputerManager.isApplicationShuttingDown()) {
+            return
+        }
         // Hide the toolbar before we start loading
         toolBar.visible = false
 
@@ -160,6 +164,9 @@ Item {
         asynchronous: true
 
         onLoaded: {
+            if (ComputerManager.isApplicationShuttingDown()) {
+                return
+            }
             // Set the hint text. We do this here rather than
             // in the hintText control itself to synchronize
             // with Session.exec() which requires no concurrent

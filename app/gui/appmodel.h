@@ -103,7 +103,6 @@ private:
     QVector<KeptVisibleHiddenApp> m_KeptVisibleHiddenApps;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
-    static bool s_ShuttingDown;
     bool m_AllAppsComplete = false;
     bool m_DirectLaunchPending = false;
     bool m_HasReplacementAuthorization = false;

@@ -19,6 +19,9 @@ Item {
         if (requestId === 0 || completedRequestId !== requestId) {
             return
         }
+        if (ComputerManager.isApplicationShuttingDown()) {
+            return
+        }
 
         // Display a failed dialog if we got an error
         if (error !== undefined) {
@@ -40,6 +43,9 @@ Item {
     }
 
     StackView.onActivated: {
+        if (ComputerManager.isApplicationShuttingDown()) {
+            return
+        }
         // Hide the toolbar before we start loading
         toolBar.visible = false
 

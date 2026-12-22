@@ -224,6 +224,10 @@ public:
 
     virtual ~ComputerManager();
 
+    static void setShuttingDown(bool shuttingDown);
+    static bool isShuttingDown();
+    Q_INVOKABLE bool isApplicationShuttingDown() const;
+
     Q_INVOKABLE void startPolling();
 
     Q_INVOKABLE void stopPollingAsync();
@@ -312,4 +316,5 @@ private:
     QWaitCondition m_DelayedFlushCondition;
     bool m_NeedsDelayedFlush;
     int m_NextQuitRequestId = 1;
+    static bool s_ShuttingDown;
 };

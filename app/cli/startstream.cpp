@@ -222,6 +222,10 @@ public:
                         return;
                     }
                     if (runningAppId == 0 || selectedIsRunning) {
+                        if (ComputerManager::isShuttingDown()) {
+                            setState(StateFailure);
+                            return;
+                        }
                         setState(StateStartSession);
                         session = new Session(m_Computer, app, m_Preferences, selectedIsRunning,
                                               !m_SelectedFromDirectFetch,
@@ -271,7 +275,9 @@ public:
                 if (!event.errorMessage.isEmpty()) {
                     m_AwaitingQuitCompletion = false;
                     setState(StateFailure);
-                    emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+                    if (!ComputerManager::isShuttingDown()) {
+                        emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+                    }
                 } else if (m_AwaitingQuitCompletion) {
                     m_AwaitingQuitCompletion = false;
                     launchPostQuitSelectedApp();
@@ -306,6 +312,11 @@ public:
     void launchPostQuitSelectedApp()
     {
         Q_Q(Launcher);
+        if (ComputerManager::isShuttingDown()) {
+            m_TimeoutTimer->stop();
+            setState(StateFailure);
+            return;
+        }
         if (m_State != StateSeekApp || !m_HasSelectedApp) {
             Event updated(Event::ComputerUpdated);
             handleEvent(updated);

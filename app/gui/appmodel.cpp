@@ -71,16 +71,14 @@ LiveAppResolution resolveLiveAppForSelection(const NvApp& selected, const QVecto
 
 } // namespace
 
-bool AppModel::s_ShuttingDown = false;
-
 void AppModel::setShuttingDown(bool shuttingDown)
 {
-    s_ShuttingDown = shuttingDown;
+    ComputerManager::setShuttingDown(shuttingDown);
 }
 
 bool AppModel::isShuttingDown() const
 {
-    return s_ShuttingDown;
+    return ComputerManager::isShuttingDown();
 }
 
 AppModel::AppModel(QObject *parent)
@@ -144,7 +142,7 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
                                           bool* catalogSnapshotMismatch,
                                           quint64* catalogGenerationOut)
 {
-    if (s_ShuttingDown) {
+    if (ComputerManager::isShuttingDown()) {
         qWarning() << "Refusing to create a session during application shutdown";
         return nullptr;
     }
