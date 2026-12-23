@@ -18,6 +18,7 @@ Item {
     property bool quitFailed : false
     property string quitError : ""
     property bool completionConnected : false
+    property bool replacementFetchInFlight : false
 
     property string stageText : qsTr("Quitting %1...").arg(appName)
 
@@ -37,7 +38,7 @@ Item {
 
     function continueAfterQuit()
     {
-        if (!ownsActivePage()) {
+        if (replacementFetchInFlight || !ownsActivePage()) {
             return
         }
         if (nextSession === null) {
@@ -49,7 +50,9 @@ Item {
         // exact replacement against current catalog authority before launch.
         if (replacementSessionFn) {
             var pendingRequestId = requestId
+            replacementFetchInFlight = true
             var refreshedSession = replacementSessionFn()
+            replacementFetchInFlight = false
             if (requestId === 0 || requestId !== pendingRequestId ||
                     !ownsActivePage()) {
                 // The callback pumped events and the page was covered (for

@@ -686,6 +686,48 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
 bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
 {
     const bool wasAppListComplete = m_AllAppsComplete;
+    const QVector<NvApp> previousAllApps = m_AllApps;
+    if (!appListComplete) {
+        // Incomplete catalogs do not get retained preferences applied, so
+        // parsed rows default hidden=false. Preserve last-known hidden state
+        // for existing rows in the presentation cache until a complete catalog
+        // restores authoritative preferences.
+        auto preservePreviousHidden = [&](NvApp& app) {
+            if (app.hidden) {
+                return;
+            }
+            if (!app.uuid.isEmpty()) {
+                int matches = 0;
+                const NvApp* match = nullptr;
+                for (const NvApp& previous : previousAllApps) {
+                    if (!previous.uuid.isEmpty() && previous.uuid == app.uuid) {
+                        matches++;
+                        match = &previous;
+                    }
+                }
+                if (matches == 1) {
+                    if (match->hidden) {
+                        app.hidden = true;
+                    }
+                    return;
+                }
+            }
+            int matches = 0;
+            const NvApp* match = nullptr;
+            for (const NvApp& previous : previousAllApps) {
+                if (previous.id == app.id && previous.name == app.name) {
+                    matches++;
+                    match = &previous;
+                }
+            }
+            if (matches == 1 && match->hidden) {
+                app.hidden = true;
+            }
+        };
+        for (NvApp& app : newList) {
+            preservePreviousHidden(app);
+        }
+    }
     m_AllApps = newList;
     m_AllAppsComplete = appListComplete;
 
