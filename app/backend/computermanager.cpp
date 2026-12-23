@@ -1711,10 +1711,16 @@ private:
                     }
                 }
             }
-            const bool uniquelyAddressable = !m_ExpectedRunningAppUuid.isEmpty()
-                    ? idUuidMatches == 1
-                    : idMatches == 1;
-            return exactMatches == 1 && uniquelyAddressable;
+            // The host only reports currentgame as a numeric ID, so duplicate
+            // numeric-ID rows are ambiguous for a host-wide cancel even when
+            // the supplied UUID matches one of them.
+            if (idMatches != 1 || exactMatches != 1) {
+                return false;
+            }
+            if (!m_ExpectedRunningAppUuid.isEmpty() && idUuidMatches != 1) {
+                return false;
+            }
+            return true;
         };
 
         try {
