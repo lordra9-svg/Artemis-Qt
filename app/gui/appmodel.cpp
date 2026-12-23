@@ -944,14 +944,18 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
                 // live row; never delete another app's exception by ID reuse.
                 return countLiveUuid(exceptionUuid) == 0;
             }
-            if (effectiveUuidUnique && exceptionUuid == effectiveUuid) {
+            if (exceptionUuid == effectiveUuid || exceptionUuid == selectedUuid) {
+                // Cleanup for the target row's own exception, whether its
+                // UUID is unique or duplicated in the live catalog.
                 return true;
             }
-            if (selectedUuidUnique && exceptionUuid == selectedUuid) {
-                return true;
+            if (countLiveUuid(exceptionUuid) > 0) {
+                // The exception UUID still belongs to another live row; do not
+                // remove it merely because a numeric ID was reused.
+                return false;
             }
-            // When the UUID is not unique in the live catalog, identity is
-            // established by the app's unique numeric ID instead.
+            // When the target UUID is not unique in the live catalog, identity
+            // is established by the app's unique numeric ID instead.
             return !effectiveUuidUnique && !selectedUuidUnique;
         };
         auto idMatchesSelectedApp = [&](int exceptionId) {

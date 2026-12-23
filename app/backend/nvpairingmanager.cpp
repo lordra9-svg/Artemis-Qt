@@ -308,12 +308,28 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
 
     QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo).left(16);
 
-    QString getCert = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
-                                                    "pair",
-                                                    "devicename=roth&updateState=1&phrase=getservercert&salt=" +
-                                                    salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
-                                                    INTERACTIVE_PAIRING_TIMEOUT_MS,
-                                                    NvHTTP::NVLL_NONE);
+    QString getCert;
+    try {
+        getCert = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
+                                                "pair",
+                                                "devicename=roth&updateState=1&phrase=getservercert&salt=" +
+                                                salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
+                                                INTERACTIVE_PAIRING_TIMEOUT_MS,
+                                                NvHTTP::NVLL_NONE);
+    } catch (const QtNetworkReplyException& e) {
+        qWarning() << "Pairing getservercert failed:" << e.toQString()
+                   << "- sending unpair";
+        try {
+            m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr,
+                                          REQUEST_TIMEOUT_MS);
+        } catch (const std::exception& unpairError) {
+            qWarning() << "Failed to send unpair after getservercert failure:"
+                       << unpairError.what();
+        } catch (...) {
+            qWarning() << "Failed to send unpair after getservercert failure";
+        }
+        throw;
+    }
     NvHTTP::verifyResponseStatus(getCert);
     if (NvHTTP::getXmlString(getCert, "paired") != "1")
     {

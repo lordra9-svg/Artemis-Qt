@@ -1764,6 +1764,28 @@ private:
                     reportFailure(tr("The selected application could not be verified before quitting."));
                     return;
                 }
+                {
+                    QWriteLocker lock(&m_Computer->lock);
+                    if (!m_Computer->pendingQuit ||
+                            m_Computer->pendingQuitRequestId != m_RequestId) {
+                        return;
+                    }
+                    // Recheck the cached observation immediately before the
+                    // host-wide cancel. Same-ID polls and cached-idle states
+                    // are allowed, but a different nonzero cached running app
+                    // (including expected 0) means the quit target changed.
+                    const int cachedRunningAppId = m_Computer->currentGameId;
+                    if (cachedRunningAppId != 0 &&
+                            cachedRunningAppId != m_ExpectedAppId) {
+                        failQuit = true;
+                    }
+                }
+                if (failQuit) {
+                    failWithoutCancel();
+                    return;
+                }
+                // Residual remote race: the host can still change apps between
+                // the verified preflight above and this host-wide cancel.
                 http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
             }
 
