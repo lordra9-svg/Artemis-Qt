@@ -686,46 +686,67 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
 bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
 {
     const bool wasAppListComplete = m_AllAppsComplete;
-    const QVector<NvApp> previousAllApps = m_AllApps;
-    if (!appListComplete) {
-        // Incomplete catalogs do not get retained preferences applied, so
-        // parsed rows default hidden=false. Preserve last-known hidden state
-        // for existing rows in the presentation cache until a complete catalog
-        // restores authoritative preferences.
-        auto preservePreviousHidden = [&](NvApp& app) {
+    if (appListComplete) {
+        // A complete catalog is authoritative for hidden identity state.
+        m_VerifiedHiddenApps.clear();
+        for (const NvApp& app : newList) {
             if (app.hidden) {
-                return;
+                m_VerifiedHiddenApps.append(app);
             }
+        }
+    }
+    else {
+        // Incomplete catalogs do not get retained preferences applied, so
+        // parsed rows default hidden=false. Preserve last verified hidden state
+        // for matching rows, even if an intermediate incomplete catalog omitted
+        // the row entirely, until a complete catalog verifies removal/unhide.
+        auto matchesVerifiedHidden = [&](const NvApp& app) {
             if (!app.uuid.isEmpty()) {
-                int matches = 0;
-                const NvApp* match = nullptr;
-                for (const NvApp& previous : previousAllApps) {
-                    if (!previous.uuid.isEmpty() && previous.uuid == app.uuid) {
-                        matches++;
-                        match = &previous;
+                int newUuidMatches = 0;
+                for (const NvApp& row : newList) {
+                    if (!row.uuid.isEmpty() && row.uuid == app.uuid) {
+                        newUuidMatches++;
                     }
                 }
-                if (matches == 1) {
-                    if (match->hidden) {
-                        app.hidden = true;
+                if (newUuidMatches == 1) {
+                    int hiddenUuidMatches = 0;
+                    for (const NvApp& hidden : m_VerifiedHiddenApps) {
+                        if (!hidden.uuid.isEmpty() && hidden.uuid == app.uuid) {
+                            hiddenUuidMatches++;
+                        }
                     }
-                    return;
+                    if (hiddenUuidMatches == 1) {
+                        return true;
+                    }
                 }
             }
-            int matches = 0;
-            const NvApp* match = nullptr;
-            for (const NvApp& previous : previousAllApps) {
-                if (previous.id == app.id && previous.name == app.name) {
-                    matches++;
-                    match = &previous;
+            int newIdNameMatches = 0;
+            for (const NvApp& row : newList) {
+                if (row.id == app.id && row.name == app.name) {
+                    newIdNameMatches++;
                 }
             }
-            if (matches == 1 && match->hidden) {
-                app.hidden = true;
+            if (newIdNameMatches != 1) {
+                return false;
             }
+            int hiddenIdNameMatches = 0;
+            const NvApp* hiddenMatch = nullptr;
+            for (const NvApp& hidden : m_VerifiedHiddenApps) {
+                if (hidden.id == app.id && hidden.name == app.name) {
+                    hiddenIdNameMatches++;
+                    hiddenMatch = &hidden;
+                }
+            }
+            if (hiddenIdNameMatches != 1) {
+                return false;
+            }
+            return app.uuid.isEmpty() || hiddenMatch->uuid.isEmpty() ||
+                    app.uuid == hiddenMatch->uuid;
         };
         for (NvApp& app : newList) {
-            preservePreviousHidden(app);
+            if (!app.hidden && matchesVerifiedHidden(app)) {
+                app.hidden = true;
+            }
         }
     }
     m_AllApps = newList;

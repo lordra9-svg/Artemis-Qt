@@ -103,6 +103,7 @@ private:
     BoxArtManager m_BoxArtManager;
     ComputerManager* m_ComputerManager;
     QVector<NvApp> m_VisibleApps, m_AllApps;
+    QVector<NvApp> m_VerifiedHiddenApps;
     QVector<KeptVisibleHiddenApp> m_KeptVisibleHiddenApps;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
