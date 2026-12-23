@@ -1678,9 +1678,14 @@ private:
                     : idMatches == 1;
             return exactMatches == 1 && uniquelyAddressable;
         };
-        auto runningIdentityStillAuthorized = [&]() {
-            if (m_ExpectedRunningAppUuid.isEmpty() &&
-                    m_ExpectedRunningAppName.isEmpty()) {
+        const bool hasExpectedRunningIdentity =
+                !m_ExpectedRunningAppUuid.isEmpty() ||
+                !m_ExpectedRunningAppName.isEmpty();
+        quint64 confirmedRunningCatalogGeneration = 0;
+        bool confirmedRunningCatalogComplete = false;
+        auto expectedRunningIdentityMatches = [&](const QVector<NvApp>& appList,
+                                                  bool appListComplete) {
+            if (!hasExpectedRunningIdentity) {
                 // Standalone and GUI shared-catalog callers do not supply a
                 // confirmed running identity and retain existing checks.
                 return true;
@@ -1688,9 +1693,6 @@ private:
             if (m_ExpectedAppId == 0) {
                 return false;
             }
-            bool appListComplete = false;
-            const QVector<NvApp> appList = m_Computer->snapshotAppList(
-                        &appListComplete, nullptr);
             if (!appListComplete) {
                 // Only a complete shared catalog can verify the running row;
                 // incomplete/direct-fetch flows retain host numeric checks.
@@ -1720,6 +1722,24 @@ private:
             if (!m_ExpectedRunningAppUuid.isEmpty() && idUuidMatches != 1) {
                 return false;
             }
+            return true;
+        };
+        auto runningIdentityStillAuthorized = [&]() {
+            if (!hasExpectedRunningIdentity) {
+                return true;
+            }
+            bool appListComplete = false;
+            quint64 catalogGeneration = 0;
+            const QVector<NvApp> appList = m_Computer->snapshotAppList(
+                        &appListComplete, nullptr, &catalogGeneration);
+            if (!appListComplete) {
+                return true;
+            }
+            if (!expectedRunningIdentityMatches(appList, true)) {
+                return false;
+            }
+            confirmedRunningCatalogGeneration = catalogGeneration;
+            confirmedRunningCatalogComplete = true;
             return true;
         };
 
@@ -1821,13 +1841,22 @@ private:
                             m_Computer->pendingQuitRequestId != m_RequestId) {
                         return;
                     }
-                    // Recheck the cached observation immediately before the
-                    // host-wide cancel. Same-ID polls and cached-idle states
-                    // are allowed, but a different nonzero cached running app
-                    // (including expected 0) means the quit target changed.
+                    // Recheck the cached observation and current complete
+                    // catalog immediately before the host-wide cancel. Polling
+                    // may have committed a remapped or duplicated catalog
+                    // after the earlier snapshot check.
                     const int cachedRunningAppId = m_Computer->currentGameId;
-                    if (cachedRunningAppId != 0 &&
-                            cachedRunningAppId != m_ExpectedAppId) {
+                    const bool runningIdentityInvalid = hasExpectedRunningIdentity &&
+                            !expectedRunningIdentityMatches(m_Computer->appList,
+                                                            m_Computer->appListComplete);
+                    const bool runningCatalogChanged = hasExpectedRunningIdentity &&
+                            m_Computer->appListComplete &&
+                            confirmedRunningCatalogComplete &&
+                            m_Computer->catalogGeneration != confirmedRunningCatalogGeneration;
+                    if ((cachedRunningAppId != 0 &&
+                         cachedRunningAppId != m_ExpectedAppId) ||
+                            runningIdentityInvalid ||
+                            runningCatalogChanged) {
                         failQuit = true;
                     }
                 }
@@ -2096,9 +2125,12 @@ private:
             if (!m_Mdns) {
                 unsigned int portTestResult;
 
-                if (m_ComputerManager->m_Prefs->detectNetworkBlocking) {
+                if (!m_AboutToQuit && !ComputerManager::isShuttingDown() &&
+                        m_ComputerManager->m_Prefs->detectNetworkBlocking) {
                     // We failed to connect to the specified PC. Let's test to make sure this network
                     // isn't blocking Moonlight, so we can tell the user about it.
+                    // Do not start this potentially slow helper once shutdown
+                    // drain has begun.
                     portTestResult = LiTestClientConnectivity("qt.conntest.moonlight-stream.org", 443,
                                                               ML_PORT_FLAG_TCP_47984 | ML_PORT_FLAG_TCP_47989);
                 }

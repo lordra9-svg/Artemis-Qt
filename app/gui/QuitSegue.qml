@@ -17,11 +17,16 @@ Item {
 
     property string stageText : qsTr("Quitting %1...").arg(appName)
 
+    function ownsActivePage()
+    {
+        return StackView.status === StackView.Active && stackView.currentItem === quitSegue
+    }
+
     function dismissIfOwned()
     {
         // A CLI session shift can push StreamSegue before this completion
         // handler runs; never pop a page this QuitSegue no longer owns.
-        if (StackView.status === StackView.Active && stackView.currentItem === quitSegue) {
+        if (ownsActivePage()) {
             stackView.pop()
         }
     }
@@ -46,7 +51,16 @@ Item {
         // exact replacement against current catalog authority before launch.
         if (error === undefined && nextSession !== null) {
             if (replacementSessionFn) {
+                var pendingRequestId = requestId
                 var refreshedSession = replacementSessionFn()
+                if (requestId === 0 || requestId !== pendingRequestId ||
+                        !ownsActivePage()) {
+                    // The callback pumped events and the page was covered
+                    // (for example by Settings) or the request was
+                    // superseded. Discard the continuation so the new page
+                    // stays active.
+                    return
+                }
                 if (!refreshedSession) {
                     errorDialog.text = qsTr("Unable to launch %1 after quitting because the application list could not be verified. Please try again.").arg(nextAppName)
                     errorDialog.open()
