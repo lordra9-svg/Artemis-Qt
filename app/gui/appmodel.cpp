@@ -725,9 +725,11 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
                             hiddenUuidMatches++;
                         }
                     }
-                    if (hiddenUuidMatches == 1) {
-                        return true;
-                    }
+                    // A unique UUID verified in the complete catalog already
+                    // identifies this row. If it was not a verified hidden
+                    // row, it was verified visible and must not inherit Hidden
+                    // from another ID/name identity via the fallback below.
+                    return hiddenUuidMatches == 1;
                 }
             }
             int newIdNameMatches = 0;

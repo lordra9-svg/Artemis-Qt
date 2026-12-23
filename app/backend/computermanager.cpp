@@ -123,6 +123,7 @@ private:
             case QNetworkReply::AuthenticationRequiredError:
             case QNetworkReply::ContentConflictError:
             case QNetworkReply::ContentGoneError:
+            case QNetworkReply::ProtocolInvalidOperationError:
             case QNetworkReply::UnknownContentError:
             case QNetworkReply::InternalServerError:
             case QNetworkReply::OperationNotImplementedError:
