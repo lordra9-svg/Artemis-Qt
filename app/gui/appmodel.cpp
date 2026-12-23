@@ -381,6 +381,11 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
         return nullptr;
     }
 
+    // Intentional independently fetched authority contract (matching the CLI
+    // post-stop recovery path): exact identity, uniqueness, catalog-generation
+    // stability, and idle-host checks above authorize this Session without
+    // requiring the shared catalog to become complete. The Session still
+    // carries the direct-fetch generation token for later validation.
     NvApp app = fetchedSelected;
     return new Session(m_Computer, app, nullptr, false, false, baselineGeneration, false);
 }
@@ -930,8 +935,14 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
         const bool effectiveIdUnique = countLiveId(effectiveId) == 1;
         const bool selectedIdUnique = countLiveId(selectedId) == 1;
         auto uuidCompatible = [&](const QString& exceptionUuid) {
-            if (exceptionUuid.isEmpty() || effectiveUuid.isEmpty()) {
+            if (exceptionUuid.isEmpty()) {
                 return true;
+            }
+            if (effectiveUuid.isEmpty()) {
+                // A UUID-less target may inherit a stale numeric binding only
+                // when the exception's known UUID no longer belongs to any
+                // live row; never delete another app's exception by ID reuse.
+                return countLiveUuid(exceptionUuid) == 0;
             }
             if (effectiveUuidUnique && exceptionUuid == effectiveUuid) {
                 return true;
