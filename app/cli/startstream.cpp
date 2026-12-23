@@ -226,6 +226,7 @@ public:
                     return;
                 }
                 if (-1 != index) {
+                    m_SelectionRetryCount = 0;
                     app = appList[index];
                     if (!m_HasSelectedApp) {
                         m_SelectedApp = app;
@@ -325,6 +326,14 @@ public:
     void scheduleSelectionRetry()
     {
         Q_Q(Launcher);
+        const int kMaxSelectionRetries = 5;
+        if (++m_SelectionRetryCount > kMaxSelectionRetries) {
+            m_SelectionRetryCount = 0;
+            m_TimeoutTimer->stop();
+            setState(StateFailure);
+            emit q->failed(QObject::tr("Failed to retrieve a complete app list from PC"));
+            return;
+        }
         QTimer::singleShot(0, q, [this]() {
             if (m_State == StateSeekApp) {
                 Event updated(Event::ComputerUpdated);
@@ -515,6 +524,7 @@ public:
     bool m_SelectedFromDirectFetch = false;
     quint64 m_SelectedCatalogGeneration = 0;
     bool m_AwaitingQuitCompletion = false;
+    int m_SelectionRetryCount = 0;
     int m_QuitTargetAppId = 0;
     QString m_QuitTargetAppUuid;
     QString m_QuitTargetAppName;

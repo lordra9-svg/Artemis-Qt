@@ -15,6 +15,8 @@ Item {
     property string nextAppName : ""
     property int requestId: 0
     property bool quitSucceeded : false
+    property bool quitFailed : false
+    property string quitError : ""
     property bool completionConnected : false
 
     property string stageText : qsTr("Quitting %1...").arg(appName)
@@ -80,6 +82,11 @@ Item {
 
         // Display a failed dialog if we got an error
         if (error !== undefined) {
+            if (!ownsActivePage()) {
+                quitFailed = true
+                quitError = error
+                return
+            }
             errorDialog.text = error
             errorDialog.open()
             console.error(error)
@@ -111,10 +118,30 @@ Item {
             continueAfterQuit()
             return
         }
+        if (quitFailed) {
+            var pendingError = quitError
+            quitFailed = false
+            quitError = ""
+            errorDialog.text = pendingError
+            errorDialog.open()
+            console.error(pendingError)
+            dismissIfOwned()
+            return
+        }
+        if (requestId !== 0) {
+            // A quit request is still in flight. Keep waiting for its retained
+            // terminal result instead of superseding it with a new request.
+            if (quitResultFn) {
+                var pendingResult = quitResultFn(requestId)
+                if (pendingResult && pendingResult.completed) {
+                    quitAppCompleted(requestId, pendingResult.hasError ? pendingResult.error : undefined)
+                }
+            }
+            return
+        }
 
         // Start the quit operation if requested
         if (quitRunningAppFn) {
-            requestId = 0
             requestId = quitRunningAppFn()
             if (requestId === 0) {
                 errorDialog.text = qsTr("Unable to quit %1 because the quit request could not be started.").arg(appName)

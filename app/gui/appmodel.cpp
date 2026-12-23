@@ -69,6 +69,33 @@ LiveAppResolution resolveLiveAppForSelection(const NvApp& selected, const QVecto
     return resolution;
 }
 
+// Session launch and replacement authorization resolve the exact (ID, UUID)
+// pair and then apply the same addressability rule Session itself uses.
+// Preference resolution keeps the stricter resolveLiveAppForSelection rules.
+LiveAppResolution resolveSessionTargetByIdentity(int appId,
+                                                 const QString& appUuid,
+                                                 const QVector<NvApp>& liveApps)
+{
+    LiveAppResolution resolution;
+    int matchIndex = -1;
+    int matches = 0;
+    for (int i = 0; i < liveApps.size(); i++) {
+        const NvApp& app = liveApps.at(i);
+        if (app.id == appId && app.uuid == appUuid) {
+            matches++;
+            matchIndex = i;
+        }
+    }
+    if (matches == 1 &&
+            ComputerManager::isAppUniquelyAddressable(liveApps, matchIndex)) {
+        resolution.index = matchIndex;
+    }
+    else if (matches > 1) {
+        resolution.conflict = true;
+    }
+    return resolution;
+}
+
 } // namespace
 
 void AppModel::setShuttingDown(bool shuttingDown)
@@ -166,7 +193,8 @@ Session* AppModel::createVerifiedSession(const NvApp& selectedApp, bool allowDif
         return nullptr;
     }
 
-    const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, liveApps);
+    const LiveAppResolution resolution = resolveSessionTargetByIdentity(
+                selectedApp.id, selectedApp.uuid, liveApps);
     if (resolution.index < 0) {
         qWarning() << "Refusing to create a session for missing or conflicting app:" << selectedApp.id;
         return nullptr;
@@ -230,12 +258,8 @@ Session* AppModel::createSessionForApp(int appIndex, bool automaticDirectLaunch)
 
 Session* AppModel::createSessionForAppIdentity(int appId, QString appUuid, QString appName)
 {
-    NvApp selectedApp;
-    selectedApp.id = appId;
-    selectedApp.uuid = appUuid;
-    selectedApp.name = appName;
-
-    const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_VisibleApps);
+    const LiveAppResolution resolution = resolveSessionTargetByIdentity(
+                appId, appUuid, m_VisibleApps);
     if (resolution.index < 0) {
         qWarning() << "Refusing to launch changed or ambiguous app:" << appId << appName;
         return nullptr;
@@ -287,11 +311,8 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
             m_HasReplacementAuthorization = false;
             return nullptr;
         }
-        NvApp selectedApp;
-        selectedApp.id = appId;
-        selectedApp.uuid = appUuid;
-        selectedApp.name = appName;
-        const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, apps);
+        const LiveAppResolution resolution = resolveSessionTargetByIdentity(
+                    appId, appUuid, apps);
         if (resolution.index < 0) {
             m_HasReplacementAuthorization = false;
             return nullptr;
