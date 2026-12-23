@@ -1642,14 +1642,12 @@ private:
             return m_Computer->pendingQuit &&
                     m_Computer->pendingQuitRequestId == m_RequestId;
         };
-        auto replacementStillAuthorized = [&]() {
+        auto replacementIdentityMatches = [&](const QVector<NvApp>& appList,
+                                               bool appListComplete,
+                                               quint64 catalogGeneration) {
             if (m_ReplacementAppId == 0) {
                 return true;
             }
-            bool appListComplete = false;
-            quint64 catalogGeneration = 0;
-            const QVector<NvApp> appList = m_Computer->snapshotAppList(
-                        &appListComplete, nullptr, &catalogGeneration);
             if (!appListComplete) {
                 return m_ReplacementAllowIncompleteCatalog &&
                         catalogGeneration == m_ReplacementCatalogGeneration;
@@ -1677,6 +1675,17 @@ private:
                     ? idUuidMatches == 1
                     : idMatches == 1;
             return exactMatches == 1 && uniquelyAddressable;
+        };
+        auto replacementStillAuthorized = [&]() {
+            if (m_ReplacementAppId == 0) {
+                return true;
+            }
+            bool appListComplete = false;
+            quint64 catalogGeneration = 0;
+            const QVector<NvApp> appList = m_Computer->snapshotAppList(
+                        &appListComplete, nullptr, &catalogGeneration);
+            return replacementIdentityMatches(appList, appListComplete,
+                                              catalogGeneration);
         };
         const bool hasExpectedRunningIdentity =
                 !m_ExpectedRunningAppUuid.isEmpty() ||
@@ -1846,6 +1855,9 @@ private:
                     // may have committed a remapped or duplicated catalog
                     // after the earlier snapshot check.
                     const int cachedRunningAppId = m_Computer->currentGameId;
+                    const bool replacementInvalid = !replacementIdentityMatches(
+                            m_Computer->appList, m_Computer->appListComplete,
+                            m_Computer->catalogGeneration);
                     const bool runningIdentityInvalid = hasExpectedRunningIdentity &&
                             !expectedRunningIdentityMatches(m_Computer->appList,
                                                             m_Computer->appListComplete);
@@ -1855,6 +1867,7 @@ private:
                             m_Computer->catalogGeneration != confirmedRunningCatalogGeneration;
                     if ((cachedRunningAppId != 0 &&
                          cachedRunningAppId != m_ExpectedAppId) ||
+                            replacementInvalid ||
                             runningIdentityInvalid ||
                             runningCatalogChanged) {
                         failQuit = true;

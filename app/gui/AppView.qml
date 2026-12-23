@@ -422,6 +422,8 @@ CenteredGridView {
 
             var component = Qt.createComponent("QuitSegue.qml")
             var expectedRunningAppId = runningAppId
+            var expectedRunningAppUuid = runningAppUuid
+            var expectedRunningAppName = appName
             var params = {"appName": appName, "quitRunningAppFn": function() { return appModel.quitRunningApp(expectedRunningAppId) }}
             if (segueToStream) {
                 // Store the session and app name if we're going to stream after
@@ -434,7 +436,7 @@ CenteredGridView {
                 }
                 params.nextAppName = nextAppName
                 params.nextSession = nextSession
-                params.quitRunningAppFn = function() { return appModel.quitRunningAppForSwitch(expectedRunningAppId) }
+                params.quitRunningAppFn = function() { return appModel.quitRunningAppForSwitch(expectedRunningAppId, expectedRunningAppUuid, expectedRunningAppName) }
                 params.replacementSessionFn = function() { return appModel.reacquireSessionForAppIdentity(nextAppId, nextAppUuid, nextAppName) }
             }
             else {

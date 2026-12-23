@@ -54,7 +54,7 @@ public:
 
     Q_INVOKABLE int quitRunningApp(int expectedAppId);
 
-    Q_INVOKABLE int quitRunningAppForSwitch(int expectedAppId);
+    Q_INVOKABLE int quitRunningAppForSwitch(int expectedAppId, QString expectedRunningAppUuid, QString expectedRunningAppName);
 
     Q_INVOKABLE Session* reacquireSessionForAppIdentity(int appId, QString appUuid, QString appName);
 

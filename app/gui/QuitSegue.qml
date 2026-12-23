@@ -14,6 +14,7 @@ Item {
     property Session nextSession : null
     property string nextAppName : ""
     property int requestId: 0
+    property bool quitSucceeded : false
 
     property string stageText : qsTr("Quitting %1...").arg(appName)
 
@@ -31,6 +32,42 @@ Item {
         }
     }
 
+    function continueAfterQuit()
+    {
+        if (!ownsActivePage()) {
+            return
+        }
+        if (nextSession === null) {
+            dismissIfOwned()
+            return
+        }
+
+        // If we're supposed to launch another game after this, reacquire the
+        // exact replacement against current catalog authority before launch.
+        if (replacementSessionFn) {
+            var pendingRequestId = requestId
+            var refreshedSession = replacementSessionFn()
+            if (requestId === 0 || requestId !== pendingRequestId ||
+                    !ownsActivePage()) {
+                // The callback pumped events and the page was covered (for
+                // example by Settings) or the request was superseded. Keep
+                // quitSucceeded so activation can resume without re-quitting.
+                return
+            }
+            if (!refreshedSession) {
+                errorDialog.text = qsTr("Unable to launch %1 after quitting because the application list could not be verified. Please try again.").arg(nextAppName)
+                errorDialog.open()
+                console.error(errorDialog.text)
+                dismissIfOwned()
+                return
+            }
+            nextSession = refreshedSession
+        }
+        var component = Qt.createComponent("StreamSegue.qml")
+        var segue = component.createObject(stackView, {"appName": nextAppName, "session": nextSession})
+        stackView.replace(segue)
+    }
+
     function quitAppCompleted(completedRequestId, error)
     {
         if (requestId === 0 || completedRequestId !== requestId) {
@@ -45,39 +82,12 @@ Item {
             errorDialog.text = error
             errorDialog.open()
             console.error(error)
+            dismissIfOwned()
+            return
         }
 
-        // If we're supposed to launch another game after this, reacquire the
-        // exact replacement against current catalog authority before launch.
-        if (error === undefined && nextSession !== null) {
-            if (replacementSessionFn) {
-                var pendingRequestId = requestId
-                var refreshedSession = replacementSessionFn()
-                if (requestId === 0 || requestId !== pendingRequestId ||
-                        !ownsActivePage()) {
-                    // The callback pumped events and the page was covered
-                    // (for example by Settings) or the request was
-                    // superseded. Discard the continuation so the new page
-                    // stays active.
-                    return
-                }
-                if (!refreshedSession) {
-                    errorDialog.text = qsTr("Unable to launch %1 after quitting because the application list could not be verified. Please try again.").arg(nextAppName)
-                    errorDialog.open()
-                    console.error(errorDialog.text)
-                    dismissIfOwned()
-                    return
-                }
-                nextSession = refreshedSession
-            }
-            var component = Qt.createComponent("StreamSegue.qml")
-            var segue = component.createObject(stackView, {"appName": nextAppName, "session": nextSession})
-            stackView.replace(segue)
-        }
-        else {
-            // Exit this view only if it still owns the active stack page.
-            dismissIfOwned()
-        }
+        quitSucceeded = true
+        continueAfterQuit()
     }
 
     StackView.onActivated: {
@@ -89,6 +99,13 @@ Item {
 
         // Connect the quit completion signal
         ComputerManager.quitAppCompleted.connect(quitAppCompleted)
+
+        if (quitSucceeded) {
+            // Quit already completed while this page was covered. Do not
+            // start another quit request; resume the replacement continuation.
+            continueAfterQuit()
+            return
+        }
 
         // Start the quit operation if requested
         if (quitRunningAppFn) {

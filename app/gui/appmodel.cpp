@@ -546,7 +546,9 @@ int AppModel::quitRunningApp(int expectedAppId)
     return m_ComputerManager->quitRunningApp(m_Computer, expectedAppId);
 }
 
-int AppModel::quitRunningAppForSwitch(int expectedAppId)
+int AppModel::quitRunningAppForSwitch(int expectedAppId,
+                                      QString expectedRunningAppUuid,
+                                      QString expectedRunningAppName)
 {
     if (!m_HasReplacementAuthorization) {
         return 0;
@@ -554,7 +556,8 @@ int AppModel::quitRunningAppForSwitch(int expectedAppId)
     return m_ComputerManager->quitRunningApp(
                 m_Computer, expectedAppId,
                 m_ReplacementAppId, m_ReplacementAppUuid,
-                m_ReplacementAppName, m_ReplacementCatalogGeneration);
+                m_ReplacementAppName, m_ReplacementCatalogGeneration,
+                false, expectedRunningAppUuid, expectedRunningAppName);
 }
 
 bool AppModel::matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,
