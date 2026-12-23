@@ -751,6 +751,16 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
             if (hiddenIdNameMatches != 1) {
                 return false;
             }
+            if (app.uuid.isEmpty() && !hiddenMatch->uuid.isEmpty()) {
+                // A UUID-less incoming row may match by ID/name only when the
+                // verified hidden row's UUID is genuinely absent from this
+                // catalog, not merely moved to another row.
+                for (const NvApp& row : newList) {
+                    if (!row.uuid.isEmpty() && row.uuid == hiddenMatch->uuid) {
+                        return false;
+                    }
+                }
+            }
             return app.uuid.isEmpty() || hiddenMatch->uuid.isEmpty() ||
                     app.uuid == hiddenMatch->uuid;
         };

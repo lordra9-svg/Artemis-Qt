@@ -841,6 +841,13 @@ int main(int argc, char *argv[])
     // After the soft 30s deadline, keep draining: returning while a worker
     // still references ComputerManager/NvComputer would be a use-after-free
     // once the QML engine destroys its singletons.
+    //
+    // Trade-off: some pinned native helpers (for example blocking
+    // getaddrinfo/pthread_join calls inside moonlight-common-c) have no
+    // cancellation API, so an in-flight worker can delay shutdown beyond the
+    // 30s warning indefinitely. We intentionally wait for worker lifetime
+    // safety rather than abandoning threads and risking use-after-free; the
+    // warning below is diagnostic only.
     QThreadPool* shutdownPool = QThreadPool::globalInstance();
     QElapsedTimer shutdownWait;
     shutdownWait.start();
