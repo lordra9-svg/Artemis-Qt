@@ -152,6 +152,13 @@ public:
                         return;
                     }
 
+                    if (m_AwaitingQuitCompletion) {
+                        // The user confirmed quitting the running app while the
+                        // nested getAppList() loop was pumping events. Let the
+                        // quit-completion event launch the retained selection.
+                        return;
+                    }
+
                     bool currentCatalogComplete = false;
                     quint64 currentCatalogGeneration = 0;
                     m_Computer->snapshotAppList(&currentCatalogComplete, nullptr,

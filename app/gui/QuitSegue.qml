@@ -15,6 +15,7 @@ Item {
     property string nextAppName : ""
     property int requestId: 0
     property bool quitSucceeded : false
+    property bool completionConnected : false
 
     property string stageText : qsTr("Quitting %1...").arg(appName)
 
@@ -97,8 +98,12 @@ Item {
         // Hide the toolbar before we start loading
         toolBar.visible = false
 
-        // Connect the quit completion signal
-        ComputerManager.quitAppCompleted.connect(quitAppCompleted)
+        // Keep the completion connection across deactivation so a quit that
+        // finishes while Settings is open still records its terminal result.
+        if (!completionConnected) {
+            ComputerManager.quitAppCompleted.connect(quitAppCompleted)
+            completionConnected = true
+        }
 
         if (quitSucceeded) {
             // Quit already completed while this page was covered. Do not
@@ -130,9 +135,13 @@ Item {
     StackView.onDeactivating: {
         // Show the toolbar again
         toolBar.visible = true
+    }
 
-        // Disconnect the signal
-        ComputerManager.quitAppCompleted.disconnect(quitAppCompleted)
+    Component.onDestruction: {
+        if (completionConnected) {
+            ComputerManager.quitAppCompleted.disconnect(quitAppCompleted)
+            completionConnected = false
+        }
     }
 
     Row {
