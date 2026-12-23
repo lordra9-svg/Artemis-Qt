@@ -105,6 +105,7 @@ private:
     QVector<NvApp> m_VisibleApps, m_AllApps;
     QVector<NvApp> m_VerifiedHiddenApps;
     QHash<QString, int> m_VerifiedCatalogUuidCounts;
+    QHash<QString, int> m_VerifiedCatalogIdNameCounts;
     QVector<KeptVisibleHiddenApp> m_KeptVisibleHiddenApps;
     int m_CurrentGameId;
     bool m_ShowHiddenGames;

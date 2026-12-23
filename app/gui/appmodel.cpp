@@ -686,14 +686,19 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
 bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
 {
     const bool wasAppListComplete = m_AllAppsComplete;
+    auto idNameKey = [](int id, const QString& name) {
+        return QString::number(id) + QLatin1Char('\n') + name;
+    };
     if (appListComplete) {
         // A complete catalog is authoritative for hidden identity state.
         m_VerifiedHiddenApps.clear();
         m_VerifiedCatalogUuidCounts.clear();
+        m_VerifiedCatalogIdNameCounts.clear();
         for (const NvApp& app : newList) {
             if (!app.uuid.isEmpty()) {
                 m_VerifiedCatalogUuidCounts[app.uuid]++;
             }
+            m_VerifiedCatalogIdNameCounts[idNameKey(app.id, app.name)]++;
             if (app.hidden) {
                 m_VerifiedHiddenApps.append(app);
             }
@@ -731,7 +736,8 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
                     newIdNameMatches++;
                 }
             }
-            if (newIdNameMatches != 1) {
+            if (newIdNameMatches != 1 ||
+                    m_VerifiedCatalogIdNameCounts.value(idNameKey(app.id, app.name)) != 1) {
                 return false;
             }
             int hiddenIdNameMatches = 0;
