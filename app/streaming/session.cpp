@@ -1455,29 +1455,46 @@ private:
             if (hostOwnsLaunchedApp) {
                 bool quitRequestFailed = false;
                 QString quitRequestWarning;
-                try {
-                    http.quitApp();
-                } catch (const GfeHttpResponseException& e) {
-                    quitRequestFailed = true;
-                    if (e.getStatusCode() == 599) {
-                        quitRequestWarning = Session::tr("The host is still running an application and did not confirm that %1 was stopped. Please check the host PC and try again.")
+                bool cachedRunningAppChanged = false;
+                {
+                    QReadLocker lock(&m_Session->m_Computer->lock);
+                    const int cachedRunningAppId = m_Session->m_Computer->currentGameId;
+                    if (cachedRunningAppId != 0 && cachedRunningAppId != m_Session->m_App.id) {
+                        cachedRunningAppChanged = true;
+                        quitRequestFailed = true;
+                        quitRequestWarning = Session::tr("The host PC is now running a different application. %1 was not quit; please check the host PC.")
                                 .arg(m_Session->m_App.name);
+                        qWarning() << "Skipping quit for" << m_Session->m_App.name
+                                   << "because the cached running app changed to" << cachedRunningAppId;
                     }
-                    else {
+                }
+                // Residual remote race: the host can still change apps between
+                // this cached check and the host-wide cancel below.
+                if (!cachedRunningAppChanged) {
+                    try {
+                        http.quitApp();
+                    } catch (const GfeHttpResponseException& e) {
+                        quitRequestFailed = true;
+                        if (e.getStatusCode() == 599) {
+                            quitRequestWarning = Session::tr("The host is still running an application and did not confirm that %1 was stopped. Please check the host PC and try again.")
+                                    .arg(m_Session->m_App.name);
+                        }
+                        else {
+                            quitRequestWarning = Session::tr("Quit request for %1 failed: %2. Please check the host PC.")
+                                    .arg(m_Session->m_App.name, e.toQString());
+                        }
+                        qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
+                    } catch (const QtNetworkReplyException& e) {
+                        quitRequestFailed = true;
                         quitRequestWarning = Session::tr("Quit request for %1 failed: %2. Please check the host PC.")
                                 .arg(m_Session->m_App.name, e.toQString());
+                        qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
+                    } catch (const std::exception& e) {
+                        quitRequestFailed = true;
+                        quitRequestWarning = Session::tr("Quit request for %1 could not be verified after sending: %2. Please check the host PC and try again.")
+                                .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
+                        qWarning() << "Quit request could not be verified for" << m_Session->m_App.name << ":" << e.what();
                     }
-                    qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
-                } catch (const QtNetworkReplyException& e) {
-                    quitRequestFailed = true;
-                    quitRequestWarning = Session::tr("Quit request for %1 failed: %2. Please check the host PC.")
-                            .arg(m_Session->m_App.name, e.toQString());
-                    qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
-                } catch (const std::exception& e) {
-                    quitRequestFailed = true;
-                    quitRequestWarning = Session::tr("Quit request for %1 could not be verified after sending: %2. Please check the host PC and try again.")
-                            .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
-                    qWarning() << "Quit request could not be verified for" << m_Session->m_App.name << ":" << e.what();
                 }
 
                 if (quitRequestFailed) {

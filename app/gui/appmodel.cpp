@@ -689,7 +689,11 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     if (appListComplete) {
         // A complete catalog is authoritative for hidden identity state.
         m_VerifiedHiddenApps.clear();
+        m_VerifiedCatalogUuidCounts.clear();
         for (const NvApp& app : newList) {
+            if (!app.uuid.isEmpty()) {
+                m_VerifiedCatalogUuidCounts[app.uuid]++;
+            }
             if (app.hidden) {
                 m_VerifiedHiddenApps.append(app);
             }
@@ -708,7 +712,8 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
                         newUuidMatches++;
                     }
                 }
-                if (newUuidMatches == 1) {
+                if (newUuidMatches == 1 &&
+                        m_VerifiedCatalogUuidCounts.value(app.uuid) == 1) {
                     int hiddenUuidMatches = 0;
                     for (const NvApp& hidden : m_VerifiedHiddenApps) {
                         if (!hidden.uuid.isEmpty() && hidden.uuid == app.uuid) {
