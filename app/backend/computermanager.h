@@ -249,7 +249,9 @@ public:
                        QString replacementAppUuid = QString(),
                        QString replacementAppName = QString(),
                        quint64 replacementCatalogGeneration = 0,
-                       bool replacementAllowIncompleteCatalog = false);
+                       bool replacementAllowIncompleteCatalog = false,
+                       QString expectedRunningAppUuid = QString(),
+                       QString expectedRunningAppName = QString());
 
     QVector<NvComputer*> getComputers();
 

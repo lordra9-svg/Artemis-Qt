@@ -251,8 +251,11 @@ public:
                             emit q->failed(QObject::tr("Unable to quit the running application because its identity is ambiguous"));
                             return;
                         }
+                        const NvApp& runningApp = appList.at(runningIndex);
                         m_QuitTargetAppId = runningAppId;
-                        emit q->appQuitRequired(appList.at(runningIndex).name);
+                        m_QuitTargetAppUuid = runningApp.uuid;
+                        m_QuitTargetAppName = runningApp.name;
+                        emit q->appQuitRequired(runningApp.name);
                     }
                 }
             }
@@ -270,7 +273,8 @@ public:
                                 m_Computer, m_QuitTargetAppId,
                                 m_SelectedApp.id, m_SelectedApp.uuid, m_SelectedApp.name,
                                 m_SelectedCatalogGeneration,
-                                m_SelectedFromDirectFetch);
+                                m_SelectedFromDirectFetch,
+                                m_QuitTargetAppUuid, m_QuitTargetAppName);
                     if (m_QuitRequestId == 0) {
                         m_AwaitingQuitCompletion = false;
                         setState(StateFailure);
@@ -505,6 +509,8 @@ public:
     quint64 m_SelectedCatalogGeneration = 0;
     bool m_AwaitingQuitCompletion = false;
     int m_QuitTargetAppId = 0;
+    QString m_QuitTargetAppUuid;
+    QString m_QuitTargetAppName;
     int m_QuitRequestId = 0;
     bool m_QuitRequestCompleted = false;
     int m_CompletedQuitRequestId = 0;

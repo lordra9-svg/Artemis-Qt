@@ -1599,13 +1599,16 @@ public:
                     int expectedAppId, int requestId,
                     int replacementAppId, QString replacementAppUuid,
                     QString replacementAppName, quint64 replacementCatalogGeneration,
-                    bool replacementAllowIncompleteCatalog)
+                    bool replacementAllowIncompleteCatalog,
+                    QString expectedRunningAppUuid, QString expectedRunningAppName)
         : m_Computer(computer), m_ExpectedAppId(expectedAppId), m_RequestId(requestId),
           m_ReplacementAppId(replacementAppId),
           m_ReplacementAppUuid(std::move(replacementAppUuid)),
           m_ReplacementAppName(std::move(replacementAppName)),
           m_ReplacementCatalogGeneration(replacementCatalogGeneration),
-          m_ReplacementAllowIncompleteCatalog(replacementAllowIncompleteCatalog)
+          m_ReplacementAllowIncompleteCatalog(replacementAllowIncompleteCatalog),
+          m_ExpectedRunningAppUuid(std::move(expectedRunningAppUuid)),
+          m_ExpectedRunningAppName(std::move(expectedRunningAppName))
     {
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::handleQuitAppFailed);
@@ -1671,6 +1674,44 @@ private:
                 }
             }
             const bool uniquelyAddressable = !m_ReplacementAppUuid.isEmpty()
+                    ? idUuidMatches == 1
+                    : idMatches == 1;
+            return exactMatches == 1 && uniquelyAddressable;
+        };
+        auto runningIdentityStillAuthorized = [&]() {
+            if (m_ExpectedRunningAppUuid.isEmpty() &&
+                    m_ExpectedRunningAppName.isEmpty()) {
+                // Standalone and GUI shared-catalog callers do not supply a
+                // confirmed running identity and retain existing checks.
+                return true;
+            }
+            if (m_ExpectedAppId == 0) {
+                return false;
+            }
+            bool appListComplete = false;
+            const QVector<NvApp> appList = m_Computer->snapshotAppList(
+                        &appListComplete, nullptr);
+            if (!appListComplete) {
+                // Only a complete shared catalog can verify the running row;
+                // incomplete/direct-fetch flows retain host numeric checks.
+                return true;
+            }
+            int idMatches = 0;
+            int idUuidMatches = 0;
+            int exactMatches = 0;
+            for (const NvApp& candidate : appList) {
+                if (candidate.id != m_ExpectedAppId) {
+                    continue;
+                }
+                idMatches++;
+                if (candidate.uuid == m_ExpectedRunningAppUuid) {
+                    idUuidMatches++;
+                    if (candidate.name == m_ExpectedRunningAppName) {
+                        exactMatches++;
+                    }
+                }
+            }
+            const bool uniquelyAddressable = !m_ExpectedRunningAppUuid.isEmpty()
                     ? idUuidMatches == 1
                     : idMatches == 1;
             return exactMatches == 1 && uniquelyAddressable;
@@ -1762,6 +1803,10 @@ private:
                 }
                 if (!replacementStillAuthorized()) {
                     reportFailure(tr("The selected application could not be verified before quitting."));
+                    return;
+                }
+                if (!runningIdentityStillAuthorized()) {
+                    failWithoutCancel();
                     return;
                 }
                 {
@@ -1886,6 +1931,8 @@ private:
     QString m_ReplacementAppName;
     quint64 m_ReplacementCatalogGeneration;
     bool m_ReplacementAllowIncompleteCatalog;
+    QString m_ExpectedRunningAppUuid;
+    QString m_ExpectedRunningAppName;
 };
 
 int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
@@ -1893,7 +1940,9 @@ int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
                                     QString replacementAppUuid,
                                     QString replacementAppName,
                                     quint64 replacementCatalogGeneration,
-                                    bool replacementAllowIncompleteCatalog)
+                                    bool replacementAllowIncompleteCatalog,
+                                    QString expectedRunningAppUuid,
+                                    QString expectedRunningAppName)
 {
     int previousRequestId = 0;
     int requestId;
@@ -1916,7 +1965,9 @@ int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
                                                  replacementAppId, replacementAppUuid,
                                                  replacementAppName,
                                                  replacementCatalogGeneration,
-                                                 replacementAllowIncompleteCatalog);
+                                                 replacementAllowIncompleteCatalog,
+                                                 expectedRunningAppUuid,
+                                                 expectedRunningAppName);
     QThreadPool::globalInstance()->start(quit);
 
     if (previousRequestId != 0 && previousRequestId != requestId) {
