@@ -1385,6 +1385,12 @@ private:
         if (!shouldQuit) {
             emit m_Session->sessionFinished(m_Session->m_PortTestResults);
         }
+        else {
+            // Restore user-visible progress before the blocking connection
+            // teardown and potentially slow host verification request, without
+            // switching away from StreamSegue.
+            emit m_Session->quitVerificationStarting();
+        }
 
         // The video decoder must already be destroyed, since it could
         // try to interact with APIs that can only be called between
@@ -1398,10 +1404,6 @@ private:
         // this session's launched app. Same-ID successors cannot be
         // distinguished because server-info only exposes currentgame.
         if (shouldQuit) {
-            // Restore user-visible progress before the potentially slow host
-            // verification request, without switching away from StreamSegue.
-            emit m_Session->quitVerificationStarting();
-
             NvHTTP http(m_Session->m_Computer);
 
             bool hostOwnsLaunchedApp = false;
