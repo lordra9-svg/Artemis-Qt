@@ -268,6 +268,7 @@ public:
     HiddenPresentationState getHiddenPresentationState(const QString& hostUuid);
     void setHiddenPresentationState(const QString& hostUuid,
                                     const HiddenPresentationState& state);
+    void publishHiddenPresentationStateForHost(NvComputer* computer);
 
     // Returns whether the app catalog is admissible for launch authorization
     // on a host with the given Apollo version. Empty catalogs are rejected.

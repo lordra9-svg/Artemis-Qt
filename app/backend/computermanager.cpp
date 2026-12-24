@@ -207,7 +207,8 @@ private:
             return markCatalogIncomplete();
         }
         changed = m_Computer->updateAppList(appList, appListComplete);
-        if (appListComplete && m_ComputerManager != nullptr) {
+        if (appListComplete && !m_Computer->deleteRequested &&
+                m_ComputerManager != nullptr) {
             // Publish while still holding the computer lock so a concurrent
             // Hidden edit cannot interleave between copying the accepted
             // catalog and updating the shared history.
@@ -775,6 +776,18 @@ void ComputerManager::setHiddenPresentationState(const QString& hostUuid,
 {
     QMutexLocker lock(&m_HiddenPresentationMutex);
     m_HiddenPresentationStates.insert(hostUuid, state);
+}
+
+void ComputerManager::publishHiddenPresentationStateForHost(NvComputer* computer)
+{
+    // Capture and publish under the host lock so stale GUI snapshots cannot
+    // overwrite newer poller history or interleave with Hidden edits.
+    QReadLocker lock(&computer->lock);
+    if (!computer->appListComplete || computer->deleteRequested) {
+        return;
+    }
+    setHiddenPresentationState(computer->uuid,
+                               buildHiddenPresentationState(computer->appList));
 }
 
 QVector<NvComputer*> ComputerManager::getComputers()

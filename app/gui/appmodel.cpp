@@ -791,11 +791,7 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     m_AllApps = newList;
     m_AllAppsComplete = appListComplete;
     if (appListComplete && m_ComputerManager != nullptr && m_Computer != nullptr) {
-        HiddenPresentationState state;
-        state.verifiedHiddenApps = m_VerifiedHiddenApps;
-        state.catalogUuidCounts = m_VerifiedCatalogUuidCounts;
-        state.catalogIdNameCounts = m_VerifiedCatalogIdNameCounts;
-        m_ComputerManager->setHiddenPresentationState(m_Computer->uuid, state);
+        m_ComputerManager->publishHiddenPresentationStateForHost(m_Computer);
     }
 
     QHash<QString, int> uuidCounts;
