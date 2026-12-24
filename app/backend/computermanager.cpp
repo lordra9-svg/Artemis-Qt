@@ -429,6 +429,7 @@ ComputerManager::~ComputerManager()
         // Wait for it to terminate (and finish any pending flush)
         m_DelayedFlushThread->wait();
         delete m_DelayedFlushThread;
+        m_DelayedFlushThread = nullptr;
 
         // Delayed flushes should have completed by now
         Q_ASSERT(!m_NeedsDelayedFlush);
@@ -836,8 +837,26 @@ HiddenPresentationState ComputerManager::getHiddenPresentationState(const QStrin
 void ComputerManager::setHiddenPresentationState(const QString& hostUuid,
                                                  const HiddenPresentationState& state)
 {
-    QMutexLocker lock(&m_HiddenPresentationMutex);
-    m_HiddenPresentationStates.insert(hostUuid, state);
+    bool changed = false;
+    {
+        QMutexLocker lock(&m_HiddenPresentationMutex);
+        const HiddenPresentationState existing =
+                m_HiddenPresentationStates.value(hostUuid);
+        changed = existing.verifiedHiddenApps != state.verifiedHiddenApps ||
+                existing.catalogUuidCounts != state.catalogUuidCounts ||
+                existing.catalogIdNameCounts != state.catalogIdNameCounts;
+        m_HiddenPresentationStates.insert(hostUuid, state);
+    }
+    if (changed) {
+        // A history-only change may not alter NvComputer's serialized state,
+        // so request a flush on the owning thread without taking the host lock
+        // here (callers also publish while holding computer locks).
+        QMetaObject::invokeMethod(this, [this]() {
+            if (m_DelayedFlushThread != nullptr && m_DelayedFlushThread->isRunning()) {
+                saveHosts();
+            }
+        }, Qt::QueuedConnection);
+    }
 }
 
 void ComputerManager::publishHiddenPresentationStateForHost(NvComputer* computer)

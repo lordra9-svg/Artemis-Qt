@@ -1246,8 +1246,18 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     int runningAppId = 0;
     QVector<NvApp> appList = computer->snapshotAppList(&appListComplete, &runningAppId);
     bool verificationCompleted = false;
+    bool sharedHistoryChanged = false;
+    if (!appListComplete && m_ComputerManager != nullptr && m_Computer != nullptr) {
+        const HiddenPresentationState shared =
+                m_ComputerManager->getHiddenPresentationState(m_Computer->uuid);
+        sharedHistoryChanged =
+                shared.verifiedHiddenApps != m_VerifiedHiddenApps ||
+                shared.catalogUuidCounts != m_VerifiedCatalogUuidCounts ||
+                shared.catalogIdNameCounts != m_VerifiedCatalogIdNameCounts;
+    }
     if (appList != m_AllApps ||
-            appListComplete != m_AllAppsComplete) {
+            appListComplete != m_AllAppsComplete ||
+            sharedHistoryChanged) {
         verificationCompleted = updateAppList(appList, appListComplete);
     }
 
