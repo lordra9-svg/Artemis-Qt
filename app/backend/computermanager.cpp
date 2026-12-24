@@ -728,6 +728,19 @@ bool ComputerManager::isKnownHost(NvComputer* computer)
     return false;
 }
 
+HiddenPresentationState ComputerManager::getHiddenPresentationState(const QString& hostUuid)
+{
+    QReadLocker lock(&m_Lock);
+    return m_HiddenPresentationStates.value(hostUuid);
+}
+
+void ComputerManager::setHiddenPresentationState(const QString& hostUuid,
+                                                 const HiddenPresentationState& state)
+{
+    QWriteLocker lock(&m_Lock);
+    m_HiddenPresentationStates.insert(hostUuid, state);
+}
+
 QVector<NvComputer*> ComputerManager::getComputers()
 {
     QReadLocker lock(&m_Lock);
@@ -807,6 +820,7 @@ public:
             pollingEntry = m_ComputerManager->m_PollEntries.take(m_Computer->uuid);
 
             m_ComputerManager->m_KnownHosts.remove(m_Computer->uuid);
+            m_ComputerManager->m_HiddenPresentationStates.remove(m_Computer->uuid);
         }
 
         // Persist the new host list with this computer deleted

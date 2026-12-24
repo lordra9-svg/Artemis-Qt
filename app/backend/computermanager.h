@@ -12,6 +12,7 @@
 
 #include <QThread>
 #include <QReadWriteLock>
+#include <QHash>
 #include <QSettings>
 #include <QRunnable>
 #include <QTimer>
@@ -21,6 +22,13 @@
 #include <atomic>
 
 class ComputerManager;
+
+struct HiddenPresentationState
+{
+    QVector<NvApp> verifiedHiddenApps;
+    QHash<QString, int> catalogUuidCounts;
+    QHash<QString, int> catalogIdNameCounts;
+};
 
 class DelayedFlushThread : public QThread
 {
@@ -255,6 +263,12 @@ public:
 
     QVector<NvComputer*> getComputers();
 
+    // GUI hidden-presentation history shared across AppModel instances for a
+    // host; this is separate from persisted backend retained preferences.
+    HiddenPresentationState getHiddenPresentationState(const QString& hostUuid);
+    void setHiddenPresentationState(const QString& hostUuid,
+                                    const HiddenPresentationState& state);
+
     // Returns whether the app catalog is admissible for launch authorization
     // on a host with the given Apollo version. Empty catalogs are rejected.
     static bool isAppListAdmissible(const QVector<NvApp>& appList, const QString& apolloVersion);
@@ -310,6 +324,7 @@ private:
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;
     QMap<QString, ComputerPollingEntry*> m_PollEntries;
+    QHash<QString, HiddenPresentationState> m_HiddenPresentationStates;
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex
     QSharedPointer<QMdnsEngine::Server> m_MdnsServer;
     QMdnsEngine::Browser* m_MdnsBrowser;

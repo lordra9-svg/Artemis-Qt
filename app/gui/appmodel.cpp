@@ -125,6 +125,12 @@ void AppModel::initialize(ComputerManager* computerManager, int computerIndex, b
     m_Computer = m_ComputerManager->getComputers().at(computerIndex);
     m_ShowHiddenGames = showHiddenGames;
 
+    const HiddenPresentationState hiddenState =
+            m_ComputerManager->getHiddenPresentationState(m_Computer->uuid);
+    m_VerifiedHiddenApps = hiddenState.verifiedHiddenApps;
+    m_VerifiedCatalogUuidCounts = hiddenState.catalogUuidCounts;
+    m_VerifiedCatalogIdNameCounts = hiddenState.catalogIdNameCounts;
+
     bool appListComplete = false;
     int runningAppId = 0;
     QVector<NvApp> appList = m_Computer->snapshotAppList(&appListComplete, &runningAppId);
@@ -774,6 +780,13 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     }
     m_AllApps = newList;
     m_AllAppsComplete = appListComplete;
+    if (m_ComputerManager != nullptr && m_Computer != nullptr) {
+        HiddenPresentationState state;
+        state.verifiedHiddenApps = m_VerifiedHiddenApps;
+        state.catalogUuidCounts = m_VerifiedCatalogUuidCounts;
+        state.catalogIdNameCounts = m_VerifiedCatalogIdNameCounts;
+        m_ComputerManager->setHiddenPresentationState(m_Computer->uuid, state);
+    }
 
     QHash<QString, int> uuidCounts;
     QHash<int, int> idCounts;
