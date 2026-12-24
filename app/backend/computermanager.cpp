@@ -305,6 +305,27 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
         NvComputer* computer = new NvComputer(settings);
         m_KnownHosts[computer->uuid] = computer;
         m_LastSerializedHosts[computer->uuid] = *computer;
+
+        // Seed GUI hidden-presentation history from the restored complete
+        // catalog before polling can replace it with an incomplete filtered
+        // refresh (which intentionally skips backend retained preferences).
+        bool appListComplete = false;
+        const QVector<NvApp> restoredApps = computer->snapshotAppList(&appListComplete);
+        if (appListComplete && !restoredApps.isEmpty()) {
+            HiddenPresentationState state;
+            for (const NvApp& app : restoredApps) {
+                if (!app.uuid.isEmpty()) {
+                    state.catalogUuidCounts[app.uuid]++;
+                }
+                const QString idNameKey =
+                        QString::number(app.id) + QLatin1Char('\n') + app.name;
+                state.catalogIdNameCounts[idNameKey]++;
+                if (app.hidden) {
+                    state.verifiedHiddenApps.append(app);
+                }
+            }
+            m_HiddenPresentationStates[computer->uuid] = state;
+        }
     }
     settings.endArray();
 
