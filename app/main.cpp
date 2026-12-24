@@ -848,6 +848,10 @@ int main(int argc, char *argv[])
     // 30s warning indefinitely. We intentionally wait for worker lifetime
     // safety rather than abandoning threads and risking use-after-free; the
     // warning below is diagnostic only.
+    // Shutdown could complete without this unbounded drain if those blocking
+    // helpers become time-bounded and cancellable, or if they run in an
+    // isolated process whose teardown can be abandoned without destroying host
+    // objects the workers still reference. Until then draining is required.
     QThreadPool* shutdownPool = QThreadPool::globalInstance();
     QElapsedTimer shutdownWait;
     shutdownWait.start();
