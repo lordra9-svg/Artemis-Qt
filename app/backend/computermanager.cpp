@@ -342,7 +342,19 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
         // refresh (which intentionally skips backend retained preferences).
         bool appListComplete = false;
         const QVector<NvApp> restoredApps = computer->snapshotAppList(&appListComplete);
-        if (appListComplete && !restoredApps.isEmpty()) {
+        bool hasRestoredHiddenChoice = false;
+        for (const NvApp& app : restoredApps) {
+            if (app.hidden) {
+                hasRestoredHiddenChoice = true;
+                break;
+            }
+        }
+        if (!restoredApps.isEmpty() &&
+                (appListComplete || hasRestoredHiddenChoice)) {
+            // Complete catalogs are authoritative; legacy/incomplete saved
+            // catalogs may still carry saved Hidden choices without an
+            // applistcomplete marker. Seed presentation-only history here while
+            // keeping catalog authority false and retained prefs untouched.
             m_HiddenPresentationStates[computer->uuid] =
                     buildHiddenPresentationState(restoredApps);
         }
@@ -833,6 +845,13 @@ void ComputerManager::publishHiddenPresentationStateForHost(NvComputer* computer
     // Capture and publish under the host lock so stale GUI snapshots cannot
     // overwrite newer poller history or interleave with Hidden edits.
     QReadLocker lock(&computer->lock);
+    publishHiddenPresentationStateForLockedHost(computer);
+}
+
+void ComputerManager::publishHiddenPresentationStateForLockedHost(NvComputer* computer)
+{
+    // Caller must already hold computer->lock (read or write). Do not acquire
+    // the host lock again here; preserve computer lock -> history mutex order.
     if (!computer->appListComplete || computer->deleteRequested) {
         return;
     }

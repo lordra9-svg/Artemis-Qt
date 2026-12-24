@@ -1153,6 +1153,11 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
             NvApp& app = m_Computer->appList[resolution.index];
             app.hidden = hidden;
             app.hiddenEdited = true;
+            if (m_ComputerManager != nullptr) {
+                // Publish immediately while the write lock is still held so an
+                // incomplete poll cannot observe stale presentation history.
+                m_ComputerManager->publishHiddenPresentationStateForLockedHost(m_Computer);
+            }
         }
     }
 
