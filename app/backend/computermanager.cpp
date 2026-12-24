@@ -57,6 +57,23 @@ bool hasDuplicateNonzeroAppIds(const QVector<NvApp>& appList)
     return false;
 }
 
+HiddenPresentationState buildHiddenPresentationState(const QVector<NvApp>& appList)
+{
+    HiddenPresentationState state;
+    for (const NvApp& app : appList) {
+        if (!app.uuid.isEmpty()) {
+            state.catalogUuidCounts[app.uuid]++;
+        }
+        const QString idNameKey =
+                QString::number(app.id) + QLatin1Char('\n') + app.name;
+        state.catalogIdNameCounts[idNameKey]++;
+        if (app.hidden) {
+            state.verifiedHiddenApps.append(app);
+        }
+    }
+    return state;
+}
+
 }  // namespace
 
 class PcMonitorThread : public QThread
@@ -67,8 +84,8 @@ class PcMonitorThread : public QThread
 #define POLLS_PER_APPLIST_FETCH 10
 
 public:
-    PcMonitorThread(NvComputer* computer)
-        : m_Computer(computer)
+    PcMonitorThread(ComputerManager* computerManager, NvComputer* computer)
+        : m_ComputerManager(computerManager), m_Computer(computer)
     {
         setObjectName("Polling thread for " + computer->name);
     }
@@ -158,6 +175,10 @@ private:
             rejectionReason = QStringLiteral("invalid app list response");
         }
 
+        bool acceptedCompleteCatalog = false;
+        QVector<NvApp> acceptedCompleteApps;
+        QString acceptedHostUuid;
+        {
         QWriteLocker lock(&m_Computer->lock);
 
         auto markCatalogIncomplete = [&]() {
@@ -190,6 +211,18 @@ private:
             return markCatalogIncomplete();
         }
         changed = m_Computer->updateAppList(appList, appListComplete);
+        if (appListComplete) {
+            acceptedCompleteCatalog = true;
+            acceptedCompleteApps = m_Computer->appList;
+            acceptedHostUuid = m_Computer->uuid;
+        }
+        }
+
+        if (acceptedCompleteCatalog && m_ComputerManager != nullptr) {
+            m_ComputerManager->setHiddenPresentationState(
+                    acceptedHostUuid,
+                    buildHiddenPresentationState(acceptedCompleteApps));
+        }
         return true;
     }
 
@@ -261,6 +294,7 @@ signals:
    void computerStateChanged(NvComputer* computer);
 
 private:
+    ComputerManager* m_ComputerManager;
     NvComputer* m_Computer;
 };
 
@@ -312,19 +346,8 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
         bool appListComplete = false;
         const QVector<NvApp> restoredApps = computer->snapshotAppList(&appListComplete);
         if (appListComplete && !restoredApps.isEmpty()) {
-            HiddenPresentationState state;
-            for (const NvApp& app : restoredApps) {
-                if (!app.uuid.isEmpty()) {
-                    state.catalogUuidCounts[app.uuid]++;
-                }
-                const QString idNameKey =
-                        QString::number(app.id) + QLatin1Char('\n') + app.name;
-                state.catalogIdNameCounts[idNameKey]++;
-                if (app.hidden) {
-                    state.verifiedHiddenApps.append(app);
-                }
-            }
-            m_HiddenPresentationStates[computer->uuid] = state;
+            m_HiddenPresentationStates[computer->uuid] =
+                    buildHiddenPresentationState(restoredApps);
         }
     }
     settings.endArray();
@@ -556,7 +579,7 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
     }
 
     if (!pollingEntry->isActive()) {
-        PcMonitorThread* thread = new PcMonitorThread(computer);
+        PcMonitorThread* thread = new PcMonitorThread(this, computer);
         connect(thread, &PcMonitorThread::computerStateChanged,
                 this, &ComputerManager::handleComputerStateChanged);
         pollingEntry->setActiveThread(thread);
