@@ -175,10 +175,6 @@ private:
             rejectionReason = QStringLiteral("invalid app list response");
         }
 
-        bool acceptedCompleteCatalog = false;
-        QVector<NvApp> acceptedCompleteApps;
-        QString acceptedHostUuid;
-        {
         QWriteLocker lock(&m_Computer->lock);
 
         auto markCatalogIncomplete = [&]() {
@@ -211,17 +207,13 @@ private:
             return markCatalogIncomplete();
         }
         changed = m_Computer->updateAppList(appList, appListComplete);
-        if (appListComplete) {
-            acceptedCompleteCatalog = true;
-            acceptedCompleteApps = m_Computer->appList;
-            acceptedHostUuid = m_Computer->uuid;
-        }
-        }
-
-        if (acceptedCompleteCatalog && m_ComputerManager != nullptr) {
+        if (appListComplete && m_ComputerManager != nullptr) {
+            // Publish while still holding the computer lock so a concurrent
+            // Hidden edit cannot interleave between copying the accepted
+            // catalog and updating the shared history.
             m_ComputerManager->setHiddenPresentationState(
-                    acceptedHostUuid,
-                    buildHiddenPresentationState(acceptedCompleteApps));
+                    m_Computer->uuid,
+                    buildHiddenPresentationState(m_Computer->appList));
         }
         return true;
     }
@@ -774,14 +766,14 @@ bool ComputerManager::isKnownHost(NvComputer* computer)
 
 HiddenPresentationState ComputerManager::getHiddenPresentationState(const QString& hostUuid)
 {
-    QReadLocker lock(&m_Lock);
+    QMutexLocker lock(&m_HiddenPresentationMutex);
     return m_HiddenPresentationStates.value(hostUuid);
 }
 
 void ComputerManager::setHiddenPresentationState(const QString& hostUuid,
                                                  const HiddenPresentationState& state)
 {
-    QWriteLocker lock(&m_Lock);
+    QMutexLocker lock(&m_HiddenPresentationMutex);
     m_HiddenPresentationStates.insert(hostUuid, state);
 }
 
@@ -864,7 +856,10 @@ public:
             pollingEntry = m_ComputerManager->m_PollEntries.take(m_Computer->uuid);
 
             m_ComputerManager->m_KnownHosts.remove(m_Computer->uuid);
-            m_ComputerManager->m_HiddenPresentationStates.remove(m_Computer->uuid);
+            {
+                QMutexLocker hiddenLock(&m_ComputerManager->m_HiddenPresentationMutex);
+                m_ComputerManager->m_HiddenPresentationStates.remove(m_Computer->uuid);
+            }
         }
 
         // Persist the new host list with this computer deleted

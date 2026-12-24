@@ -711,6 +711,16 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
         }
     }
     else {
+        // Queued GUI updates may skip an intermediate complete catalog, so
+        // refresh the verified history from the host-owned cache before
+        // restoring presentation for this incomplete catalog.
+        if (m_ComputerManager != nullptr && m_Computer != nullptr) {
+            const HiddenPresentationState shared =
+                    m_ComputerManager->getHiddenPresentationState(m_Computer->uuid);
+            m_VerifiedHiddenApps = shared.verifiedHiddenApps;
+            m_VerifiedCatalogUuidCounts = shared.catalogUuidCounts;
+            m_VerifiedCatalogIdNameCounts = shared.catalogIdNameCounts;
+        }
         // Incomplete catalogs do not get retained preferences applied, so
         // parsed rows default hidden=false. Preserve last verified hidden state
         // for matching rows, even if an intermediate incomplete catalog omitted
@@ -780,7 +790,7 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     }
     m_AllApps = newList;
     m_AllAppsComplete = appListComplete;
-    if (m_ComputerManager != nullptr && m_Computer != nullptr) {
+    if (appListComplete && m_ComputerManager != nullptr && m_Computer != nullptr) {
         HiddenPresentationState state;
         state.verifiedHiddenApps = m_VerifiedHiddenApps;
         state.catalogUuidCounts = m_VerifiedCatalogUuidCounts;
