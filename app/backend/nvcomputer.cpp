@@ -183,7 +183,8 @@ void syncRetainedAppPreferences(QVector<NvApp>& retained, const QVector<NvApp>& 
         const NvApp& app = apps[appIndex];
         NvApp& pref = retained[prefIndex];
         const bool matchedKnownUuid = !pref.uuid.isEmpty() &&
-                !app.uuid.isEmpty() && pref.uuid == app.uuid;
+                !app.uuid.isEmpty() && pref.uuid == app.uuid &&
+                appUuidCounts.value(app.uuid) == 1;
         pref.id = app.id;
         if (!pref.directLaunchContinuityBroken &&
                 pref.uuid.isEmpty() && !app.uuid.isEmpty() &&
@@ -417,7 +418,8 @@ void applyRetainedAppPreferences(QVector<NvApp>& retained, QVector<NvApp>& apps,
                     continue;
                 }
                 const bool stableUuidIdentity = !retained[j].uuid.isEmpty() &&
-                        !appUuid.isEmpty() && retained[j].uuid == appUuid;
+                        !appUuid.isEmpty() && retained[j].uuid == appUuid &&
+                        appUuidCounts.value(appUuid) == 1;
                 if (stableUuidIdentity) {
                     retained[j].directLaunchContinuityBroken = false;
                 }
