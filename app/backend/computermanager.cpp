@@ -419,9 +419,27 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
 
 ComputerManager::~ComputerManager()
 {
-    // Stop the delayed flush thread before acquiring the lock in write mode
-    // to avoid deadlocking with a flush that needs the lock in read mode.
+    // Join polling threads before stopping the delayed flush thread so any
+    // final Hidden history publication from an in-flight complete poll is
+    // included in the final persisted flush. Join outside m_Lock so polling
+    // workers publishing history (which needs the separate history mutex) can
+    // finish without deadlocking the destructor.
+    QList<ComputerPollingEntry*> pollEntries;
     {
+        QWriteLocker lock(&m_Lock);
+        pollEntries = m_PollEntries.values();
+        m_PollEntries.clear();
+    }
+    for (ComputerPollingEntry* entry : pollEntries) {
+        delete entry;
+    }
+
+    // Request a final flush while the delayed flush thread is still running,
+    // then stop and join it before taking m_Lock for final destruction.
+    if (m_DelayedFlushThread != nullptr && m_DelayedFlushThread->isRunning()) {
+        saveHosts();
+    }
+    if (m_DelayedFlushThread != nullptr) {
         // Wake the delayed flush thread
         m_DelayedFlushThread->requestInterruption();
         m_DelayedFlushCondition.wakeOne();
@@ -447,16 +465,6 @@ ComputerManager::~ComputerManager()
     // Delete the browser to stop discovery
     delete m_MdnsBrowser;
     m_MdnsBrowser = nullptr;
-
-    // Interrupt polling
-    for (ComputerPollingEntry* entry : m_PollEntries) {
-        entry->interrupt();
-    }
-
-    // Delete all polling entries (and associated threads)
-    for (ComputerPollingEntry* entry : m_PollEntries) {
-        delete entry;
-    }
 
     // Destroy all NvComputer objects now that polling is halted
     for (NvComputer* computer : m_KnownHosts) {
