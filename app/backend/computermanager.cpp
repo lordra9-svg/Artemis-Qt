@@ -27,6 +27,8 @@
 
 #define SER_HOSTS "hosts"
 #define SER_HOSTS_BACKUP "hostsbackup"
+#define SER_HIDDEN_PRESENTATION "hiddenpresentation"
+#define SER_HIDDEN_PRESENTATION_BACKUP "hiddenpresentationbackup"
 
 namespace {
 
@@ -319,10 +321,12 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
 
     // If there's a hosts backup copy, we must have failed to commit
     // a previous update before exiting. Restore the backup now.
+    bool usingBackup = true;
     int hosts = settings.beginReadArray(SER_HOSTS_BACKUP);
     if (hosts == 0) {
         // If there's no host backup, read from the primary location.
         settings.endArray();
+        usingBackup = false;
         hosts = settings.beginReadArray(SER_HOSTS);
     }
 
@@ -342,6 +346,47 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
             m_HiddenPresentationStates[computer->uuid] =
                     buildHiddenPresentationState(restoredApps);
         }
+    }
+    settings.endArray();
+
+    // Restore persisted GUI hidden-presentation history for hosts whose
+    // saved catalog is incomplete (complete catalogs above are authoritative).
+    const QString hiddenPresentationKey = usingBackup
+            ? SER_HIDDEN_PRESENTATION_BACKUP : SER_HIDDEN_PRESENTATION;
+    const int hiddenPresentationCount = settings.beginReadArray(hiddenPresentationKey);
+    for (int i = 0; i < hiddenPresentationCount; i++) {
+        settings.setArrayIndex(i);
+        const QString hostUuid = settings.value("uuid").toString();
+        NvComputer* computer = m_KnownHosts.value(hostUuid);
+        if (computer == nullptr || computer->isAppListComplete()) {
+            continue;
+        }
+        HiddenPresentationState state;
+        int hiddenAppCount = settings.beginReadArray("hiddenapps");
+        for (int j = 0; j < hiddenAppCount; j++) {
+            settings.setArrayIndex(j);
+            state.verifiedHiddenApps.append(NvApp(settings));
+        }
+        settings.endArray();
+        int uuidCount = settings.beginReadArray("uuidcounts");
+        for (int j = 0; j < uuidCount; j++) {
+            settings.setArrayIndex(j);
+            const QString key = settings.value("key").toString();
+            if (!key.isEmpty()) {
+                state.catalogUuidCounts[key] = settings.value("count").toInt();
+            }
+        }
+        settings.endArray();
+        int idNameCount = settings.beginReadArray("idnamecounts");
+        for (int j = 0; j < idNameCount; j++) {
+            settings.setArrayIndex(j);
+            const QString key = settings.value("key").toString();
+            if (!key.isEmpty()) {
+                state.catalogIdNameCounts[key] = settings.value("count").toInt();
+            }
+        }
+        settings.endArray();
+        m_HiddenPresentationStates[hostUuid] = state;
     }
     settings.endArray();
 
@@ -441,32 +486,37 @@ void DelayedFlushThread::run() {
             QSettings settings;
 
             // First, write to the backup location
-            settings.beginWriteArray(SER_HOSTS_BACKUP);
             {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
+                settings.beginWriteArray(SER_HOSTS_BACKUP);
                 int i = 0;
                 for (const NvComputer* computer : m_ComputerManager->m_KnownHosts) {
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, false);
                 }
+                settings.endArray();
+                m_ComputerManager->saveHiddenPresentationStates(
+                        settings, SER_HIDDEN_PRESENTATION_BACKUP);
             }
-            settings.endArray();
 
             // Next, write to the primary location
             settings.remove(SER_HOSTS);
-            settings.beginWriteArray(SER_HOSTS);
             {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
+                settings.beginWriteArray(SER_HOSTS);
                 int i = 0;
                 for (const NvComputer* computer : m_ComputerManager->m_KnownHosts) {
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, true);
                 }
+                settings.endArray();
+                m_ComputerManager->saveHiddenPresentationStates(
+                        settings, SER_HIDDEN_PRESENTATION);
             }
-            settings.endArray();
 
             // Finally, delete the backup copy
             settings.remove(SER_HOSTS_BACKUP);
+            settings.remove(SER_HIDDEN_PRESENTATION_BACKUP);
         }
     }
 }
@@ -788,6 +838,50 @@ void ComputerManager::publishHiddenPresentationStateForHost(NvComputer* computer
     }
     setHiddenPresentationState(computer->uuid,
                                buildHiddenPresentationState(computer->appList));
+}
+
+void ComputerManager::saveHiddenPresentationStates(QSettings& settings,
+                                                   const QString& arrayName)
+{
+    // Caller holds m_Lock for read so the host set is stable; this also keeps
+    // the existing m_Lock -> m_HiddenPresentationMutex lock ordering.
+    QMutexLocker hiddenLock(&m_HiddenPresentationMutex);
+    settings.remove(arrayName);
+    settings.beginWriteArray(arrayName);
+    int index = 0;
+    for (auto it = m_KnownHosts.constBegin(); it != m_KnownHosts.constEnd(); ++it) {
+        const HiddenPresentationState state = m_HiddenPresentationStates.value(it.key());
+        settings.setArrayIndex(index++);
+        settings.setValue("uuid", it.key());
+
+        settings.beginWriteArray("hiddenapps");
+        for (int i = 0; i < state.verifiedHiddenApps.size(); i++) {
+            settings.setArrayIndex(i);
+            state.verifiedHiddenApps.at(i).serialize(settings);
+        }
+        settings.endArray();
+
+        settings.beginWriteArray("uuidcounts");
+        int countIndex = 0;
+        for (auto countIt = state.catalogUuidCounts.constBegin();
+             countIt != state.catalogUuidCounts.constEnd(); ++countIt) {
+            settings.setArrayIndex(countIndex++);
+            settings.setValue("key", countIt.key());
+            settings.setValue("count", countIt.value());
+        }
+        settings.endArray();
+
+        settings.beginWriteArray("idnamecounts");
+        countIndex = 0;
+        for (auto countIt = state.catalogIdNameCounts.constBegin();
+             countIt != state.catalogIdNameCounts.constEnd(); ++countIt) {
+            settings.setArrayIndex(countIndex++);
+            settings.setValue("key", countIt.key());
+            settings.setValue("count", countIt.value());
+        }
+        settings.endArray();
+    }
+    settings.endArray();
 }
 
 QVector<NvComputer*> ComputerManager::getComputers()

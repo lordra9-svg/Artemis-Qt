@@ -310,6 +310,8 @@ private slots:
 private:
     void saveHosts();
 
+    void saveHiddenPresentationStates(QSettings& settings, const QString& arrayName);
+
     void saveHost(NvComputer* computer);
 
     bool isKnownHost(NvComputer* computer);
