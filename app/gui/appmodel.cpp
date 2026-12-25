@@ -723,22 +723,7 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     auto idNameKey = [](int id, const QString& name) {
         return QString::number(id) + QLatin1Char('\n') + name;
     };
-    if (appListComplete) {
-        // A complete catalog is authoritative for hidden identity state.
-        m_VerifiedHiddenApps.clear();
-        m_VerifiedCatalogUuidCounts.clear();
-        m_VerifiedCatalogIdNameCounts.clear();
-        for (const NvApp& app : newList) {
-            if (!app.uuid.isEmpty()) {
-                m_VerifiedCatalogUuidCounts[app.uuid]++;
-            }
-            m_VerifiedCatalogIdNameCounts[idNameKey(app.id, app.name)]++;
-            if (app.hidden) {
-                m_VerifiedHiddenApps.append(app);
-            }
-        }
-    }
-    else {
+    if (!appListComplete) {
         // Queued GUI updates may skip an intermediate complete catalog, so
         // refresh the verified history from the host-owned cache before
         // restoring presentation for this incomplete catalog.
@@ -850,6 +835,24 @@ bool AppModel::updateAppList(QVector<NvApp> newList, bool appListComplete)
     }
 
     QVector<NvApp> newVisibleList = getVisibleApps(newList);
+
+    if (appListComplete) {
+        // Adopt incoming full-catalog identity counts only after visibility
+        // exception matching has compared incoming uniqueness against the
+        // previous verified full-catalog counts.
+        m_VerifiedHiddenApps.clear();
+        m_VerifiedCatalogUuidCounts.clear();
+        m_VerifiedCatalogIdNameCounts.clear();
+        for (const NvApp& app : newList) {
+            if (!app.uuid.isEmpty()) {
+                m_VerifiedCatalogUuidCounts[app.uuid]++;
+            }
+            m_VerifiedCatalogIdNameCounts[idNameKey(app.id, app.name)]++;
+            if (app.hidden) {
+                m_VerifiedHiddenApps.append(app);
+            }
+        }
+    }
 
     const int oldCount = m_VisibleApps.size();
     const int newCount = newVisibleList.size();
