@@ -306,9 +306,20 @@ Session* AppModel::createSessionForAppIdentity(int appId, QString appUuid, QStri
 
 Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QString appName)
 {
-    if (ComputerManager::isShuttingDown()) {
+    if (ComputerManager::isShuttingDown() ||
+            m_ComputerManager == nullptr || m_Computer == nullptr) {
         return nullptr;
     }
+    if (!m_ComputerManager->beginCatalogFetch(m_Computer)) {
+        return nullptr;
+    }
+    struct CatalogFetchGuard {
+        ComputerManager* manager;
+        NvComputer* computer;
+        ~CatalogFetchGuard() {
+            manager->endCatalogFetch(computer);
+        }
+    } catalogFetchGuard{m_ComputerManager, m_Computer};
 
     bool appListComplete = false;
     int runningAppId = 0;
@@ -398,6 +409,10 @@ Session* AppModel::reacquireSessionForAppIdentity(int appId, QString appUuid, QS
         fetchedAuthoritative = false;
     } catch (...) {
         fetchedAuthoritative = false;
+    }
+
+    if (m_Computer->isDeletePending()) {
+        return nullptr;
     }
 
     bool nowComplete = false;

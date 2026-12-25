@@ -263,6 +263,11 @@ public:
 
     QVector<NvComputer*> getComputers();
 
+    // Hold a catalog fetch/reacquisition guard so host deletion cannot free
+    // the NvComputer while a nested getAppList() event loop is active.
+    bool beginCatalogFetch(NvComputer* computer);
+    void endCatalogFetch(NvComputer* computer);
+
     // GUI hidden-presentation history shared across AppModel instances for a
     // host; this is separate from persisted backend retained preferences.
     HiddenPresentationState getHiddenPresentationState(const QString& hostUuid);

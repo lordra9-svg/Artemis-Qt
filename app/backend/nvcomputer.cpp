@@ -660,6 +660,7 @@ NvComputer::NvComputer(QSettings& settings)
     this->pendingQuit = false;
     this->pendingQuitRequestId = 0;
     this->activeQuitTasks = 0;
+    this->activeCatalogFetches = 0;
     this->deleteRequested = false;
     this->deleteScheduled = false;
     this->gpuModel = nullptr;
@@ -900,6 +901,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     this->pendingQuitRequestId = 0;
     this->quitVerificationInFlight = false;
     this->activeQuitTasks = 0;
+    this->activeCatalogFetches = 0;
     this->deleteRequested = false;
     this->deleteScheduled = false;
     this->isSupportedServerVersion = CompatFetcher::isGfeVersionSupported(this->gfeVersion);

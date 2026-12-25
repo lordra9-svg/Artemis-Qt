@@ -1034,6 +1034,31 @@ private:
     ComputerManager* m_ComputerManager;
 };
 
+bool ComputerManager::beginCatalogFetch(NvComputer* computer)
+{
+    QWriteLocker lock(&computer->lock);
+    if (computer->deleteRequested || computer->deleteScheduled) {
+        return false;
+    }
+    ++computer->activeCatalogFetches;
+    return true;
+}
+
+void ComputerManager::endCatalogFetch(NvComputer* computer)
+{
+    bool checkDeferredDeletion = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->activeCatalogFetches > 0) {
+            --computer->activeCatalogFetches;
+            checkDeferredDeletion = computer->activeCatalogFetches == 0;
+        }
+    }
+    if (checkDeferredDeletion) {
+        maybeDeleteDeferredHost(computer);
+    }
+}
+
 void ComputerManager::maybeDeleteDeferredHost(NvComputer* computer)
 {
     if (!isKnownHost(computer)) {
@@ -1045,6 +1070,7 @@ void ComputerManager::maybeDeleteDeferredHost(NvComputer* computer)
         QWriteLocker lock(&computer->lock);
         if (computer->deleteRequested && !computer->deleteScheduled &&
                 computer->activeQuitTasks == 0 &&
+                computer->activeCatalogFetches == 0 &&
                 !computer->pendingQuit &&
                 !computer->quitVerificationInFlight &&
                 computer->pendingQuitRequestId == 0) {
@@ -1065,6 +1091,7 @@ void ComputerManager::deleteHost(NvComputer* computer)
         computer->deleteRequested = true;
         if (!computer->deleteScheduled &&
                 computer->activeQuitTasks == 0 &&
+                computer->activeCatalogFetches == 0 &&
                 !computer->pendingQuit &&
                 !computer->quitVerificationInFlight &&
                 computer->pendingQuitRequestId == 0) {
