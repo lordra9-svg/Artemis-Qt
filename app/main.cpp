@@ -831,9 +831,47 @@ int main(int argc, char *argv[])
 
     int err = app.exec();
 
-    // Give worker tasks time to properly exit. Fixes PendingQuitTask
-    // sometimes freezing and blocking process exit.
-    QThreadPool::globalInstance()->waitForDone(30000);
+    // Prevent event processing during shutdown drain from launching new
+    // sessions while preserving cleanup/completion callbacks.
+    AppModel::setShuttingDown(true);
+
+    // Give worker tasks time to properly exit. Process posted events so
+    // queued quit-completion callbacks can schedule deferred host deletions,
+    // then drain those worker tasks too before host settings are flushed.
+    // After the soft 30s deadline, keep draining: returning while a worker
+    // still references ComputerManager/NvComputer would be a use-after-free
+    // once the QML engine destroys its singletons.
+    //
+    // Trade-off: some pinned native helpers (for example blocking
+    // getaddrinfo/pthread_join calls inside moonlight-common-c) have no
+    // cancellation API, so an in-flight worker can delay shutdown beyond the
+    // 30s warning indefinitely. We intentionally wait for worker lifetime
+    // safety rather than abandoning threads and risking use-after-free; the
+    // warning below is diagnostic only.
+    // Shutdown could complete without this unbounded drain if those blocking
+    // helpers become time-bounded and cancellable, or if they run in an
+    // isolated process whose teardown can be abandoned without destroying host
+    // objects the workers still reference. Until then draining is required.
+    QThreadPool* shutdownPool = QThreadPool::globalInstance();
+    QElapsedTimer shutdownWait;
+    shutdownWait.start();
+    bool shutdownTimeoutReported = false;
+    for (;;) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        bool poolIdle = shutdownPool->waitForDone(50);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (poolIdle && shutdownPool->waitForDone(0)) {
+            // One more event pass for callbacks queued during pool drain.
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 0);
+            if (shutdownPool->waitForDone(0)) {
+                break;
+            }
+        }
+        if (!shutdownTimeoutReported && shutdownWait.elapsed() >= 30000) {
+            qWarning() << "Worker pool still active during shutdown; waiting for safe completion";
+            shutdownTimeoutReported = true;
+        }
+    }
 
     // Restore the default logger for all libraries before shutting down ours
 #if SDL_VERSION_ATLEAST(3, 0, 0)

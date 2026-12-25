@@ -12,13 +12,23 @@
 
 #include <QThread>
 #include <QReadWriteLock>
+#include <QHash>
 #include <QSettings>
 #include <QRunnable>
 #include <QTimer>
 #include <QMutex>
 #include <QWaitCondition>
 
+#include <atomic>
+
 class ComputerManager;
+
+struct HiddenPresentationState
+{
+    QVector<NvApp> verifiedHiddenApps;
+    QHash<QString, int> catalogUuidCounts;
+    QHash<QString, int> catalogIdNameCounts;
+};
 
 class DelayedFlushThread : public QThread
 {
@@ -216,12 +226,17 @@ class ComputerManager : public QObject
     friend class PendingAddTask;
     friend class PendingPairingTask;
     friend class PendingOTPPairingTask;
+    friend class PendingQuitTask;
     friend class DelayedFlushThread;
 
 public:
     explicit ComputerManager(StreamingPreferences* prefs);
 
     virtual ~ComputerManager();
+
+    static void setShuttingDown(bool shuttingDown);
+    static bool isShuttingDown();
+    Q_INVOKABLE bool isApplicationShuttingDown() const;
 
     Q_INVOKABLE void startPolling();
 
@@ -237,9 +252,37 @@ public:
 
     void pairHostWithOTP(NvComputer* computer, QString pin, QString passphrase);
 
-    void quitRunningApp(NvComputer* computer);
+    int quitRunningApp(NvComputer* computer, int expectedAppId,
+                       int replacementAppId = 0,
+                       QString replacementAppUuid = QString(),
+                       QString replacementAppName = QString(),
+                       quint64 replacementCatalogGeneration = 0,
+                       bool replacementAllowIncompleteCatalog = false,
+                       QString expectedRunningAppUuid = QString(),
+                       QString expectedRunningAppName = QString());
 
     QVector<NvComputer*> getComputers();
+
+    // Hold a catalog fetch/reacquisition guard so host deletion cannot free
+    // the NvComputer while a nested getAppList() event loop is active.
+    bool beginCatalogFetch(NvComputer* computer);
+    void endCatalogFetch(NvComputer* computer);
+
+    // GUI hidden-presentation history shared across AppModel instances for a
+    // host; this is separate from persisted backend retained preferences.
+    HiddenPresentationState getHiddenPresentationState(const QString& hostUuid);
+    void setHiddenPresentationState(const QString& hostUuid,
+                                    const HiddenPresentationState& state);
+    void publishHiddenPresentationStateForHost(NvComputer* computer);
+    void publishHiddenPresentationStateForLockedHost(NvComputer* computer);
+
+    // Returns whether the app catalog is admissible for launch authorization
+    // on a host with the given Apollo version. Empty catalogs are rejected.
+    static bool isAppListAdmissible(const QVector<NvApp>& appList, const QString& apolloVersion);
+
+    // Returns whether the selected row is uniquely addressable by the ID (and
+    // optional UUID) that Session sends when launching.
+    static bool isAppUniquelyAddressable(const QVector<NvApp>& appList, int index);
 
     // computer is deleted inside this call
     void deleteHost(NvComputer* computer);
@@ -255,19 +298,31 @@ signals:
 
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
 
-    void quitAppCompleted(QVariant error);
+    void quitAppCompleted(int requestId, QVariant error);
 
 private slots:
     void handleAboutToQuit();
 
     void handleComputerStateChanged(NvComputer* computer);
 
+    void handleQuitAppSucceeded(int requestId, NvComputer* computer);
+
+    void handleQuitAppFailed(int requestId, NvComputer* computer, QString error);
+
+    void handleQuitTaskFinished(NvComputer* computer);
+
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
 private:
     void saveHosts();
 
+    void saveHiddenPresentationStates(QSettings& settings, const QString& arrayName);
+
     void saveHost(NvComputer* computer);
+
+    bool isKnownHost(NvComputer* computer);
+
+    void maybeDeleteDeferredHost(NvComputer* computer);
 
     QHostAddress getBestGlobalAddressV6(QVector<QHostAddress>& addresses);
 
@@ -278,13 +333,17 @@ private:
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;
     QMap<QString, ComputerPollingEntry*> m_PollEntries;
+    QHash<QString, HiddenPresentationState> m_HiddenPresentationStates;
+    QMutex m_HiddenPresentationMutex;
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex
     QSharedPointer<QMdnsEngine::Server> m_MdnsServer;
     QMdnsEngine::Browser* m_MdnsBrowser;
     QVector<MdnsPendingComputer*> m_PendingResolution;
     CompatFetcher m_CompatFetcher;
-    DelayedFlushThread* m_DelayedFlushThread;
+    DelayedFlushThread* m_DelayedFlushThread = nullptr;
     QMutex m_DelayedFlushMutex; // Lock ordering: Must never be acquired while holding NvComputer lock
     QWaitCondition m_DelayedFlushCondition;
     bool m_NeedsDelayedFlush;
+    int m_NextQuitRequestId = 1;
+    static std::atomic_bool s_ShuttingDown;
 };

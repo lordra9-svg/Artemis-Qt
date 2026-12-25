@@ -107,7 +107,10 @@ class Session : public QObject
     friend class ExecThread;
 
 public:
-    explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr);
+    explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr,
+                     bool resume = false, bool requireCompleteCatalog = true,
+                     quint64 directFetchCatalogGeneration = 0,
+                     bool automaticDirectLaunch = false);
 
     // NB: This may not get destroyed for a long time! Don't put any cleanup here.
     // Use Session::exec() or DeferredSessionCleanupTask instead.
@@ -147,6 +150,8 @@ public:
 
     void setShouldExitAfterQuit();
 
+    Q_INVOKABLE bool shouldExitAfterQuit() const;
+
 signals:
     void stageStarting(QString stage);
 
@@ -157,6 +162,8 @@ signals:
     void displayLaunchError(QString text);
 
     void displayLaunchWarning(QString text);
+
+    void quitVerificationStarting();
 
     void quitStarting();
 
@@ -280,6 +287,10 @@ private:
     AUDIO_RENDERER_CALLBACKS m_AudioCallbacks;
     NvComputer* m_Computer;
     NvApp m_App;
+    bool m_Resume;
+    bool m_RequireCompleteCatalog;
+    quint64 m_DirectFetchCatalogGeneration;
+    bool m_AutomaticDirectLaunch;
     SDL_Window* m_Window;
     IVideoDecoder* m_VideoDecoder;
     SDL_SpinLock m_DecoderLock;

@@ -27,9 +27,15 @@ class NvComputer
 private:
     void sortAppList();
 
-    bool updateAppList(QVector<NvApp> newAppList);
+    bool updateAppList(QVector<NvApp> newAppList, bool catalogComplete = true);
 
     bool pendingQuit;
+    int pendingQuitRequestId = 0;
+    bool quitVerificationInFlight = false;
+    int activeQuitTasks = 0;
+    int activeCatalogFetches = 0;
+    bool deleteRequested = false;
+    bool deleteScheduled = false;
 
 public:
     NvComputer() = default;
@@ -43,6 +49,14 @@ public:
     explicit NvComputer(NvHTTP& http, QString serverInfo);
 
     explicit NvComputer(QSettings& settings);
+
+    // Validates the required server-info document fields and returns the
+    // host UUID; throws std::runtime_error for incomplete/malformed XML.
+    static QString validateServerInfoDocument(const QString& serverInfo);
+
+    // Process-wide monotonic timestamp used to order poll observations
+    // against quit idle verification.
+    static quint64 monotonicTimestamp();
 
     void
     setRemoteAddress(QHostAddress);
@@ -73,6 +87,36 @@ public:
     bool
     isEqualSerialized(const NvComputer& that) const;
 
+    bool
+    isAppListComplete() const;
+
+    bool
+    isDeletePending() const;
+
+    // Caller must hold this->lock. Records that a filtered/empty catalog
+    // observation could not confirm Direct Launch targets; returns true if
+    // any retained preference state changed.
+    bool
+    markCatalogContinuityBroken();
+
+    // Returns the app catalog and its completeness flag from one consistent
+    // lock acquisition so readers cannot pair an old completeness flag with a
+    // newer list. Callers must not already hold this computer's write lock.
+    QVector<NvApp>
+    snapshotAppList(bool* complete) const;
+
+    // Returns the app catalog, completeness flag, and running app ID from one
+    // consistent lock acquisition.
+    QVector<NvApp>
+    snapshotAppList(bool* complete, int* runningAppId,
+                    quint64* catalogGeneration = nullptr) const;
+
+    bool
+    setRetainedDirectLaunchPreference(int appId, const QString& appUuid, bool directLaunch, bool liveAppPresent);
+
+    bool
+    setRetainedHiddenPreference(int appId, const QString& appUuid, bool hidden, bool liveAppPresent);
+
     enum PairState
     {
         PS_UNKNOWN,
@@ -93,6 +137,10 @@ public:
     NvAddress activeAddress;
     uint16_t activeHttpsPort;
     int currentGameId;
+    quint64 runningStateGeneration = 0;
+    quint64 runningStateObservationTimestamp = 0;
+    quint64 verifiedIdleTimestamp = 0;
+    quint64 catalogGeneration = 0;
     QString gfeVersion;
     QString appVersion;
     QVector<NvDisplayMode> displayModes;
@@ -123,4 +171,6 @@ public:
 
 private:
     uint16_t externalPort;
+    QVector<NvApp> retainedAppPreferences;
+    bool appListComplete = true;
 };

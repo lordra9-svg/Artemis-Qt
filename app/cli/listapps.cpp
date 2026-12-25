@@ -95,7 +95,14 @@ public:
                     try {
                         NvHTTP http{m_Computer};
 
-                        const auto appList = http.getAppList();
+                        bool appListComplete = true;
+                        const auto appList = http.getAppList(&appListComplete);
+                        if (!appListComplete) {
+                            fprintf(stderr, "%s\n",
+                                    qPrintable(QObject::tr("Failed to retrieve a complete app list from PC")));
+                            QCoreApplication::exit(1);
+                            break;
+                        }
                         m_Arguments.isPrintCSV() ? printAppsCSV(appList) : printApps(appList);
 
                         QCoreApplication::exit(0);

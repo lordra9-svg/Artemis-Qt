@@ -51,7 +51,7 @@ Item {
         id: errorDialog
 
         onClosed: {
-            Qt.quit()
+            Qt.exit(1)
         }
     }
 }

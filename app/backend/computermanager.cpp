@@ -14,8 +14,12 @@
 #include <QCryptographicHash>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSet>
 
+#include <exception>
+#include <memory>
 #include <random>
+#include <utility>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/bio.h>
@@ -23,6 +27,8 @@
 
 #define SER_HOSTS "hosts"
 #define SER_HOSTS_BACKUP "hostsbackup"
+#define SER_HIDDEN_PRESENTATION "hiddenpresentation"
+#define SER_HIDDEN_PRESENTATION_BACKUP "hiddenpresentationbackup"
 
 namespace {
 
@@ -38,6 +44,38 @@ int asn1StringLength(const ASN1_STRING *value)
 #endif
 }
 
+bool hasDuplicateNonzeroAppIds(const QVector<NvApp>& appList)
+{
+    QSet<int> seenIds;
+    for (const NvApp& app : appList) {
+        if (app.id == 0) {
+            continue;
+        }
+        if (seenIds.contains(app.id)) {
+            return true;
+        }
+        seenIds.insert(app.id);
+    }
+    return false;
+}
+
+HiddenPresentationState buildHiddenPresentationState(const QVector<NvApp>& appList)
+{
+    HiddenPresentationState state;
+    for (const NvApp& app : appList) {
+        if (!app.uuid.isEmpty()) {
+            state.catalogUuidCounts[app.uuid]++;
+        }
+        const QString idNameKey =
+                QString::number(app.id) + QLatin1Char('\n') + app.name;
+        state.catalogIdNameCounts[idNameKey]++;
+        if (app.hidden) {
+            state.verifiedHiddenApps.append(app);
+        }
+    }
+    return state;
+}
+
 }  // namespace
 
 class PcMonitorThread : public QThread
@@ -48,8 +86,8 @@ class PcMonitorThread : public QThread
 #define POLLS_PER_APPLIST_FETCH 10
 
 public:
-    PcMonitorThread(NvComputer* computer)
-        : m_Computer(computer)
+    PcMonitorThread(ComputerManager* computerManager, NvComputer* computer)
+        : m_ComputerManager(computerManager), m_Computer(computer)
     {
         setObjectName("Polling thread for " + computer->name);
     }
@@ -65,17 +103,24 @@ private:
         } catch (...) {
             return false;
         }
+        const quint64 observationTimestamp = NvComputer::monotonicTimestamp();
 
-        NvComputer newState(http, serverInfo);
+        try {
+            NvComputer newState(http, serverInfo);
+            newState.runningStateObservationTimestamp = observationTimestamp;
 
-        // Ensure the machine that responded is the one we intended to contact
-        if (m_Computer->uuid != newState.uuid) {
-            qInfo() << "Found unexpected PC" << newState.name << "looking for" << m_Computer->name;
+            // Ensure the machine that responded is the one we intended to contact
+            if (m_Computer->uuid != newState.uuid) {
+                qInfo() << "Found unexpected PC" << newState.name << "looking for" << m_Computer->name;
+                return false;
+            }
+
+            changed = m_Computer->update(newState);
+            return true;
+        } catch (...) {
+            qWarning() << "Failed to parse server info for" << m_Computer->name;
             return false;
         }
-
-        changed = m_Computer->update(newState);
-        return true;
     }
 
     bool updateAppList(bool& changed)
@@ -83,18 +128,96 @@ private:
         NvHTTP http(m_Computer);
 
         QVector<NvApp> appList;
+        bool appListComplete = true;
+        bool catalogRejected = false;
+        QString rejectionReason;
 
         try {
-            appList = http.getAppList();
-            if (appList.isEmpty()) {
+            appList = http.getAppList(&appListComplete);
+        } catch (const QtNetworkReplyException& e) {
+            switch (e.getError()) {
+            case QNetworkReply::ContentAccessDenied:
+            case QNetworkReply::ContentOperationNotPermittedError:
+            case QNetworkReply::ContentNotFoundError:
+            case QNetworkReply::AuthenticationRequiredError:
+            case QNetworkReply::ContentConflictError:
+            case QNetworkReply::ContentGoneError:
+            case QNetworkReply::ProtocolInvalidOperationError:
+            case QNetworkReply::UnknownContentError:
+            case QNetworkReply::InternalServerError:
+            case QNetworkReply::OperationNotImplementedError:
+            case QNetworkReply::ServiceUnavailableError:
+            case QNetworkReply::UnknownServerError:
+                // HTTP content/server errors mean the host rejected the app
+                // list itself rather than being unreachable.
+                catalogRejected = true;
+                rejectionReason = e.toQString();
+                break;
+            default:
+                // Transport failures are handled by the polling/online state
+                // and must not masquerade as an authoritative catalog
+                // rejection.
+                qWarning() << "App list request failed for" << m_Computer->name << ":" << e.toQString();
                 return false;
             }
+        } catch (const GfeHttpResponseException& e) {
+            if (e.getStatusCode() == 401 &&
+                    QString::fromUtf8(e.getStatusMessage()) == QStringLiteral("Server certificate mismatch")) {
+                // TLS handshake failure is a connection problem, not a
+                // server-provided catalog response.
+                return false;
+            }
+            catalogRejected = true;
+            rejectionReason = e.toQString();
+        } catch (const std::exception& e) {
+            catalogRejected = true;
+            rejectionReason = QString::fromUtf8(e.what());
         } catch (...) {
-            return false;
+            catalogRejected = true;
+            rejectionReason = QStringLiteral("invalid app list response");
         }
 
         QWriteLocker lock(&m_Computer->lock);
-        changed = m_Computer->updateAppList(appList);
+
+        auto markCatalogIncomplete = [&]() {
+            // Keep cached display rows, but make them non-authoritative so
+            // stale Direct Launch/manual launch and preference edits are
+            // blocked until a complete catalog is accepted. Advance the
+            // catalog generation even when cached rows/completeness are
+            // unchanged so rejected refreshes invalidate prior authority tokens.
+            changed = m_Computer->updateAppList(m_Computer->appList, false);
+            const bool continuityChanged = m_Computer->markCatalogContinuityBroken();
+            changed = changed || continuityChanged;
+            ++m_Computer->catalogGeneration;
+            return true;
+        };
+
+        if (catalogRejected) {
+            qWarning() << "Rejecting invalid app list response for"
+                       << m_Computer->name << ":" << rejectionReason;
+            return markCatalogIncomplete();
+        }
+
+        if (appList.isEmpty()) {
+            // Incomplete records or an empty response keep cached rows for
+            // display but mark the catalog non-authoritative so a dropped
+            // target cannot remain authorized for Direct Launch.
+            return markCatalogIncomplete();
+        }
+        if (!ComputerManager::isAppListAdmissible(appList, m_Computer->apolloVersion)) {
+            qWarning() << "Rejecting app list with duplicate app IDs for non-Apollo host" << m_Computer->name;
+            return markCatalogIncomplete();
+        }
+        changed = m_Computer->updateAppList(appList, appListComplete);
+        if (appListComplete && !m_Computer->deleteRequested &&
+                m_ComputerManager != nullptr) {
+            // Publish while still holding the computer lock so a concurrent
+            // Hidden edit cannot interleave between copying the accepted
+            // catalog and updating the shared history.
+            m_ComputerManager->setHiddenPresentationState(
+                    m_Computer->uuid,
+                    buildHiddenPresentationState(m_Computer->appList));
+        }
         return true;
     }
 
@@ -166,8 +289,26 @@ signals:
    void computerStateChanged(NvComputer* computer);
 
 private:
+    ComputerManager* m_ComputerManager;
     NvComputer* m_Computer;
 };
+
+std::atomic_bool ComputerManager::s_ShuttingDown{false};
+
+void ComputerManager::setShuttingDown(bool shuttingDown)
+{
+    s_ShuttingDown.store(shuttingDown, std::memory_order_relaxed);
+}
+
+bool ComputerManager::isShuttingDown()
+{
+    return s_ShuttingDown.load(std::memory_order_relaxed);
+}
+
+bool ComputerManager::isApplicationShuttingDown() const
+{
+    return s_ShuttingDown.load(std::memory_order_relaxed);
+}
 
 ComputerManager::ComputerManager(StreamingPreferences* prefs)
     : m_Prefs(prefs),
@@ -180,10 +321,12 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
 
     // If there's a hosts backup copy, we must have failed to commit
     // a previous update before exiting. Restore the backup now.
+    bool usingBackup = true;
     int hosts = settings.beginReadArray(SER_HOSTS_BACKUP);
     if (hosts == 0) {
         // If there's no host backup, read from the primary location.
         settings.endArray();
+        usingBackup = false;
         hosts = settings.beginReadArray(SER_HOSTS);
     }
 
@@ -193,6 +336,69 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
         NvComputer* computer = new NvComputer(settings);
         m_KnownHosts[computer->uuid] = computer;
         m_LastSerializedHosts[computer->uuid] = *computer;
+
+        // Seed GUI hidden-presentation history from the restored complete
+        // catalog before polling can replace it with an incomplete filtered
+        // refresh (which intentionally skips backend retained preferences).
+        bool appListComplete = false;
+        const QVector<NvApp> restoredApps = computer->snapshotAppList(&appListComplete);
+        bool hasRestoredHiddenChoice = false;
+        for (const NvApp& app : restoredApps) {
+            if (app.hidden) {
+                hasRestoredHiddenChoice = true;
+                break;
+            }
+        }
+        if (!restoredApps.isEmpty() &&
+                (appListComplete || hasRestoredHiddenChoice)) {
+            // Complete catalogs are authoritative; legacy/incomplete saved
+            // catalogs may still carry saved Hidden choices without an
+            // applistcomplete marker. Seed presentation-only history here while
+            // keeping catalog authority false and retained prefs untouched.
+            m_HiddenPresentationStates[computer->uuid] =
+                    buildHiddenPresentationState(restoredApps);
+        }
+    }
+    settings.endArray();
+
+    // Restore persisted GUI hidden-presentation history for hosts whose
+    // saved catalog is incomplete (complete catalogs above are authoritative).
+    const QString hiddenPresentationKey = usingBackup
+            ? SER_HIDDEN_PRESENTATION_BACKUP : SER_HIDDEN_PRESENTATION;
+    const int hiddenPresentationCount = settings.beginReadArray(hiddenPresentationKey);
+    for (int i = 0; i < hiddenPresentationCount; i++) {
+        settings.setArrayIndex(i);
+        const QString hostUuid = settings.value("uuid").toString();
+        NvComputer* computer = m_KnownHosts.value(hostUuid);
+        if (computer == nullptr || computer->isAppListComplete()) {
+            continue;
+        }
+        HiddenPresentationState state;
+        int hiddenAppCount = settings.beginReadArray("hiddenapps");
+        for (int j = 0; j < hiddenAppCount; j++) {
+            settings.setArrayIndex(j);
+            state.verifiedHiddenApps.append(NvApp(settings));
+        }
+        settings.endArray();
+        int uuidCount = settings.beginReadArray("uuidcounts");
+        for (int j = 0; j < uuidCount; j++) {
+            settings.setArrayIndex(j);
+            const QString key = settings.value("key").toString();
+            if (!key.isEmpty()) {
+                state.catalogUuidCounts[key] = settings.value("count").toInt();
+            }
+        }
+        settings.endArray();
+        int idNameCount = settings.beginReadArray("idnamecounts");
+        for (int j = 0; j < idNameCount; j++) {
+            settings.setArrayIndex(j);
+            const QString key = settings.value("key").toString();
+            if (!key.isEmpty()) {
+                state.catalogIdNameCounts[key] = settings.value("count").toInt();
+            }
+        }
+        settings.endArray();
+        m_HiddenPresentationStates[hostUuid] = state;
     }
     settings.endArray();
 
@@ -213,9 +419,27 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
 
 ComputerManager::~ComputerManager()
 {
-    // Stop the delayed flush thread before acquiring the lock in write mode
-    // to avoid deadlocking with a flush that needs the lock in read mode.
+    // Join polling threads before stopping the delayed flush thread so any
+    // final Hidden history publication from an in-flight complete poll is
+    // included in the final persisted flush. Join outside m_Lock so polling
+    // workers publishing history (which needs the separate history mutex) can
+    // finish without deadlocking the destructor.
+    QList<ComputerPollingEntry*> pollEntries;
     {
+        QWriteLocker lock(&m_Lock);
+        pollEntries = m_PollEntries.values();
+        m_PollEntries.clear();
+    }
+    for (ComputerPollingEntry* entry : pollEntries) {
+        delete entry;
+    }
+
+    // Request a final flush while the delayed flush thread is still running,
+    // then stop and join it before taking m_Lock for final destruction.
+    if (m_DelayedFlushThread != nullptr && m_DelayedFlushThread->isRunning()) {
+        saveHosts();
+    }
+    if (m_DelayedFlushThread != nullptr) {
         // Wake the delayed flush thread
         m_DelayedFlushThread->requestInterruption();
         m_DelayedFlushCondition.wakeOne();
@@ -223,6 +447,7 @@ ComputerManager::~ComputerManager()
         // Wait for it to terminate (and finish any pending flush)
         m_DelayedFlushThread->wait();
         delete m_DelayedFlushThread;
+        m_DelayedFlushThread = nullptr;
 
         // Delayed flushes should have completed by now
         Q_ASSERT(!m_NeedsDelayedFlush);
@@ -240,16 +465,6 @@ ComputerManager::~ComputerManager()
     // Delete the browser to stop discovery
     delete m_MdnsBrowser;
     m_MdnsBrowser = nullptr;
-
-    // Interrupt polling
-    for (ComputerPollingEntry* entry : m_PollEntries) {
-        entry->interrupt();
-    }
-
-    // Delete all polling entries (and associated threads)
-    for (ComputerPollingEntry* entry : m_PollEntries) {
-        delete entry;
-    }
 
     // Destroy all NvComputer objects now that polling is halted
     for (NvComputer* computer : m_KnownHosts) {
@@ -292,32 +507,37 @@ void DelayedFlushThread::run() {
             QSettings settings;
 
             // First, write to the backup location
-            settings.beginWriteArray(SER_HOSTS_BACKUP);
             {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
+                settings.beginWriteArray(SER_HOSTS_BACKUP);
                 int i = 0;
                 for (const NvComputer* computer : m_ComputerManager->m_KnownHosts) {
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, false);
                 }
+                settings.endArray();
+                m_ComputerManager->saveHiddenPresentationStates(
+                        settings, SER_HIDDEN_PRESENTATION_BACKUP);
             }
-            settings.endArray();
 
             // Next, write to the primary location
             settings.remove(SER_HOSTS);
-            settings.beginWriteArray(SER_HOSTS);
             {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
+                settings.beginWriteArray(SER_HOSTS);
                 int i = 0;
                 for (const NvComputer* computer : m_ComputerManager->m_KnownHosts) {
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, true);
                 }
+                settings.endArray();
+                m_ComputerManager->saveHiddenPresentationStates(
+                        settings, SER_HIDDEN_PRESENTATION);
             }
-            settings.endArray();
 
             // Finally, delete the backup copy
             settings.remove(SER_HOSTS_BACKUP);
+            settings.remove(SER_HIDDEN_PRESENTATION_BACKUP);
         }
     }
 }
@@ -383,6 +603,9 @@ void ComputerManager::startPolling()
         m_MdnsBrowser = new QMdnsEngine::Browser(m_MdnsServer.data(), "_nvstream._tcp.local.");
         connect(m_MdnsBrowser, &QMdnsEngine::Browser::serviceAdded,
                 this, [this](const QMdnsEngine::Service& service) {
+            if (isShuttingDown()) {
+                return;
+            }
             qInfo() << "Discovered mDNS host:" << service.hostname();
 
             MdnsPendingComputer* pendingComputer = new MdnsPendingComputer(m_MdnsServer, service);
@@ -420,7 +643,7 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
     }
 
     if (!pollingEntry->isActive()) {
-        PcMonitorThread* thread = new PcMonitorThread(computer);
+        PcMonitorThread* thread = new PcMonitorThread(this, computer);
         connect(thread, &PcMonitorThread::computerStateChanged,
                 this, &ComputerManager::handleComputerStateChanged);
         pollingEntry->setActiveThread(thread);
@@ -431,6 +654,11 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
 void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
                                                 QVector<QHostAddress>& addresses)
 {
+    if (isShuttingDown()) {
+        m_PendingResolution.removeOne(computer);
+        computer->deleteLater();
+        return;
+    }
     QHostAddress v6Global = getBestGlobalAddressV6(addresses);
     bool added = false;
 
@@ -481,27 +709,285 @@ void ComputerManager::saveHost(NvComputer *computer)
 
 void ComputerManager::handleComputerStateChanged(NvComputer* computer)
 {
+    if (!isKnownHost(computer)) {
+        return;
+    }
     emit computerStateChanged(computer);
 
-    if (computer->pendingQuit && computer->currentGameId == 0) {
-        computer->pendingQuit = false;
-        emit quitAppCompleted(QVariant());
+    bool completed = false;
+    int requestId = 0;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->pendingQuit && computer->pendingQuitRequestId != 0 &&
+                !computer->quitVerificationInFlight && computer->currentGameId == 0) {
+            requestId = computer->pendingQuitRequestId;
+            computer->pendingQuit = false;
+            computer->pendingQuitRequestId = 0;
+            completed = true;
+        }
+    }
+    if (completed) {
+        emit quitAppCompleted(requestId, QVariant());
     }
 
     // Save updates to this host
     saveHost(computer);
+
+    if (completed) {
+        maybeDeleteDeferredHost(computer);
+    }
+}
+
+void ComputerManager::handleQuitAppSucceeded(int requestId, NvComputer* computer)
+{
+    if (!isKnownHost(computer)) {
+        return;
+    }
+    bool reportSuccess = false;
+    bool reportSuperseded = false;
+    bool stale = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (!computer->pendingQuit || computer->pendingQuitRequestId != requestId) {
+            // A newer request superseded this worker; it was already settled.
+            stale = true;
+        }
+        else {
+            computer->quitVerificationInFlight = false;
+            computer->pendingQuit = false;
+            computer->pendingQuitRequestId = 0;
+            if (computer->currentGameId == 0) {
+                reportSuccess = true;
+            }
+            else {
+                reportSuperseded = true;
+            }
+        }
+    }
+    if (stale) {
+        maybeDeleteDeferredHost(computer);
+        return;
+    }
+
+    // Emit state updates first, then exactly one terminal quit result.
+    handleComputerStateChanged(computer);
+
+    if (reportSuccess) {
+        emit quitAppCompleted(requestId, QVariant());
+    }
+    else if (reportSuperseded) {
+        emit quitAppCompleted(requestId, QVariant(tr("The running application changed before it could be quit. Please try again.")));
+    }
+    maybeDeleteDeferredHost(computer);
+}
+
+void ComputerManager::handleQuitAppFailed(int requestId, NvComputer* computer, QString error)
+{
+    if (!isKnownHost(computer)) {
+        return;
+    }
+    bool reportFailure = false;
+    bool stale = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (!computer->pendingQuit || computer->pendingQuitRequestId != requestId) {
+            // A newer request superseded this worker; it was already settled.
+            stale = true;
+        }
+        else {
+            computer->pendingQuit = false;
+            computer->pendingQuitRequestId = 0;
+            computer->quitVerificationInFlight = false;
+            reportFailure = true;
+        }
+    }
+    if (stale) {
+        maybeDeleteDeferredHost(computer);
+        return;
+    }
+    if (reportFailure) {
+        emit quitAppCompleted(requestId, QVariant(error));
+    }
+    maybeDeleteDeferredHost(computer);
+}
+
+void ComputerManager::handleQuitTaskFinished(NvComputer* computer)
+{
+    if (!isKnownHost(computer)) {
+        return;
+    }
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->activeQuitTasks > 0) {
+            --computer->activeQuitTasks;
+        }
+    }
+    maybeDeleteDeferredHost(computer);
+}
+
+bool ComputerManager::isKnownHost(NvComputer* computer)
+{
+    QReadLocker lock(&m_Lock);
+    for (NvComputer* host : m_KnownHosts) {
+        if (host == computer) {
+            return true;
+        }
+    }
+    return false;
+}
+
+HiddenPresentationState ComputerManager::getHiddenPresentationState(const QString& hostUuid)
+{
+    QMutexLocker lock(&m_HiddenPresentationMutex);
+    return m_HiddenPresentationStates.value(hostUuid);
+}
+
+void ComputerManager::setHiddenPresentationState(const QString& hostUuid,
+                                                 const HiddenPresentationState& state)
+{
+    bool changed = false;
+    {
+        QMutexLocker lock(&m_HiddenPresentationMutex);
+        const HiddenPresentationState existing =
+                m_HiddenPresentationStates.value(hostUuid);
+        changed = existing.verifiedHiddenApps != state.verifiedHiddenApps ||
+                existing.catalogUuidCounts != state.catalogUuidCounts ||
+                existing.catalogIdNameCounts != state.catalogIdNameCounts;
+        m_HiddenPresentationStates.insert(hostUuid, state);
+    }
+    if (changed) {
+        // A history-only change may not alter NvComputer's serialized state,
+        // so request a flush on the owning thread without taking the host lock
+        // here (callers also publish while holding computer locks).
+        QMetaObject::invokeMethod(this, [this]() {
+            if (m_DelayedFlushThread != nullptr && m_DelayedFlushThread->isRunning()) {
+                saveHosts();
+            }
+        }, Qt::QueuedConnection);
+    }
+}
+
+void ComputerManager::publishHiddenPresentationStateForHost(NvComputer* computer)
+{
+    // Capture and publish under the host lock so stale GUI snapshots cannot
+    // overwrite newer poller history or interleave with Hidden edits.
+    QReadLocker lock(&computer->lock);
+    publishHiddenPresentationStateForLockedHost(computer);
+}
+
+void ComputerManager::publishHiddenPresentationStateForLockedHost(NvComputer* computer)
+{
+    // Caller must already hold computer->lock (read or write). Do not acquire
+    // the host lock again here; preserve computer lock -> history mutex order.
+    if (!computer->appListComplete || computer->deleteRequested) {
+        return;
+    }
+    setHiddenPresentationState(computer->uuid,
+                               buildHiddenPresentationState(computer->appList));
+}
+
+void ComputerManager::saveHiddenPresentationStates(QSettings& settings,
+                                                   const QString& arrayName)
+{
+    // Caller holds m_Lock for read so the host set is stable; this also keeps
+    // the existing m_Lock -> m_HiddenPresentationMutex lock ordering.
+    QMutexLocker hiddenLock(&m_HiddenPresentationMutex);
+    settings.remove(arrayName);
+    settings.beginWriteArray(arrayName);
+    int index = 0;
+    for (auto it = m_KnownHosts.constBegin(); it != m_KnownHosts.constEnd(); ++it) {
+        const HiddenPresentationState state = m_HiddenPresentationStates.value(it.key());
+        settings.setArrayIndex(index++);
+        settings.setValue("uuid", it.key());
+
+        settings.beginWriteArray("hiddenapps");
+        for (int i = 0; i < state.verifiedHiddenApps.size(); i++) {
+            settings.setArrayIndex(i);
+            state.verifiedHiddenApps.at(i).serialize(settings);
+        }
+        settings.endArray();
+
+        settings.beginWriteArray("uuidcounts");
+        int countIndex = 0;
+        for (auto countIt = state.catalogUuidCounts.constBegin();
+             countIt != state.catalogUuidCounts.constEnd(); ++countIt) {
+            settings.setArrayIndex(countIndex++);
+            settings.setValue("key", countIt.key());
+            settings.setValue("count", countIt.value());
+        }
+        settings.endArray();
+
+        settings.beginWriteArray("idnamecounts");
+        countIndex = 0;
+        for (auto countIt = state.catalogIdNameCounts.constBegin();
+             countIt != state.catalogIdNameCounts.constEnd(); ++countIt) {
+            settings.setArrayIndex(countIndex++);
+            settings.setValue("key", countIt.key());
+            settings.setValue("count", countIt.value());
+        }
+        settings.endArray();
+    }
+    settings.endArray();
 }
 
 QVector<NvComputer*> ComputerManager::getComputers()
 {
     QReadLocker lock(&m_Lock);
 
-    // Return a sorted host list
-    auto hosts = QVector<NvComputer*>::fromList(m_KnownHosts.values());
+    // Return a sorted live host list, hiding hosts retained only for
+    // in-flight quit/deletion workers.
+    QVector<NvComputer*> hosts;
+    for (NvComputer* host : m_KnownHosts) {
+        QReadLocker hostLock(&host->lock);
+        if (host->deleteRequested || host->deleteScheduled) {
+            continue;
+        }
+        hosts.append(host);
+    }
     std::stable_sort(hosts.begin(), hosts.end(), [](const NvComputer* host1, const NvComputer* host2) {
         return host1->name.toLower() < host2->name.toLower();
     });
     return hosts;
+}
+
+bool ComputerManager::isAppListAdmissible(const QVector<NvApp>& appList, const QString& apolloVersion)
+{
+    if (appList.isEmpty()) {
+        return false;
+    }
+    return !apolloVersion.isEmpty() || !hasDuplicateNonzeroAppIds(appList);
+}
+
+bool ComputerManager::isAppUniquelyAddressable(const QVector<NvApp>& appList, int index)
+{
+    if (index < 0 || index >= appList.size()) {
+        return false;
+    }
+
+    const NvApp& selected = appList.at(index);
+    if (selected.id == 0) {
+        return false;
+    }
+
+    int idMatches = 0;
+    int uuidMatches = 0;
+    for (const NvApp& app : appList) {
+        if (app.id != selected.id) {
+            continue;
+        }
+        idMatches++;
+        if (!selected.uuid.isEmpty() && app.uuid == selected.uuid) {
+            uuidMatches++;
+        }
+    }
+
+    if (idMatches <= 1) {
+        return true;
+    }
+    if (selected.uuid.isEmpty()) {
+        return false;
+    }
+    return uuidMatches == 1;
 }
 
 class DeferredHostDeletionTask : public QRunnable
@@ -523,6 +1009,10 @@ public:
             pollingEntry = m_ComputerManager->m_PollEntries.take(m_Computer->uuid);
 
             m_ComputerManager->m_KnownHosts.remove(m_Computer->uuid);
+            {
+                QMutexLocker hiddenLock(&m_ComputerManager->m_HiddenPresentationMutex);
+                m_ComputerManager->m_HiddenPresentationStates.remove(m_Computer->uuid);
+            }
         }
 
         // Persist the new host list with this computer deleted
@@ -544,11 +1034,77 @@ private:
     ComputerManager* m_ComputerManager;
 };
 
+bool ComputerManager::beginCatalogFetch(NvComputer* computer)
+{
+    QWriteLocker lock(&computer->lock);
+    if (computer->deleteRequested || computer->deleteScheduled) {
+        return false;
+    }
+    ++computer->activeCatalogFetches;
+    return true;
+}
+
+void ComputerManager::endCatalogFetch(NvComputer* computer)
+{
+    bool checkDeferredDeletion = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->activeCatalogFetches > 0) {
+            --computer->activeCatalogFetches;
+            checkDeferredDeletion = computer->activeCatalogFetches == 0;
+        }
+    }
+    if (checkDeferredDeletion) {
+        maybeDeleteDeferredHost(computer);
+    }
+}
+
+void ComputerManager::maybeDeleteDeferredHost(NvComputer* computer)
+{
+    if (!isKnownHost(computer)) {
+        return;
+    }
+
+    bool shouldSchedule = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->deleteRequested && !computer->deleteScheduled &&
+                computer->activeQuitTasks == 0 &&
+                computer->activeCatalogFetches == 0 &&
+                !computer->pendingQuit &&
+                !computer->quitVerificationInFlight &&
+                computer->pendingQuitRequestId == 0) {
+            computer->deleteScheduled = true;
+            shouldSchedule = true;
+        }
+    }
+    if (shouldSchedule) {
+        QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    }
+}
+
 void ComputerManager::deleteHost(NvComputer* computer)
 {
-    // Punt to a worker thread to avoid stalling the
-    // UI while waiting for the polling thread to die
-    QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    bool shouldSchedule = false;
+    {
+        QWriteLocker lock(&computer->lock);
+        computer->deleteRequested = true;
+        if (!computer->deleteScheduled &&
+                computer->activeQuitTasks == 0 &&
+                computer->activeCatalogFetches == 0 &&
+                !computer->pendingQuit &&
+                !computer->quitVerificationInFlight &&
+                computer->pendingQuitRequestId == 0) {
+            computer->deleteScheduled = true;
+            shouldSchedule = true;
+        }
+    }
+
+    if (shouldSchedule) {
+        // Punt to a worker thread to avoid stalling the
+        // UI while waiting for the polling thread to die
+        QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    }
 }
 
 void ComputerManager::renameHost(NvComputer* computer, QString name)
@@ -601,6 +1157,11 @@ signals:
 private:
     void run()
     {
+        if (ComputerManager::isShuttingDown()) {
+            emit pairingCompleted(m_Computer, tr("Pairing cancelled because the application is shutting down."));
+            return;
+        }
+
         NvPairingManager pairingManager(m_Computer);
 
         try {
@@ -1268,57 +1829,434 @@ class PendingQuitTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingQuitTask(ComputerManager* computerManager, NvComputer* computer)
-        : m_Computer(computer)
+    PendingQuitTask(ComputerManager* computerManager, NvComputer* computer,
+                    int expectedAppId, int requestId,
+                    int replacementAppId, QString replacementAppUuid,
+                    QString replacementAppName, quint64 replacementCatalogGeneration,
+                    bool replacementAllowIncompleteCatalog,
+                    QString expectedRunningAppUuid, QString expectedRunningAppName)
+        : m_Computer(computer), m_ExpectedAppId(expectedAppId), m_RequestId(requestId),
+          m_ReplacementAppId(replacementAppId),
+          m_ReplacementAppUuid(std::move(replacementAppUuid)),
+          m_ReplacementAppName(std::move(replacementAppName)),
+          m_ReplacementCatalogGeneration(replacementCatalogGeneration),
+          m_ReplacementAllowIncompleteCatalog(replacementAllowIncompleteCatalog),
+          m_ExpectedRunningAppUuid(std::move(expectedRunningAppUuid)),
+          m_ExpectedRunningAppName(std::move(expectedRunningAppName))
     {
         connect(this, &PendingQuitTask::quitAppFailed,
-                computerManager, &ComputerManager::quitAppCompleted);
+                computerManager, &ComputerManager::handleQuitAppFailed);
+        connect(this, &PendingQuitTask::quitAppSucceeded,
+                computerManager, &ComputerManager::handleQuitAppSucceeded);
+        connect(this, &PendingQuitTask::quitTaskFinished,
+                computerManager, &ComputerManager::handleQuitTaskFinished);
     }
 
 signals:
-    void quitAppFailed(QString error);
+    void quitAppFailed(int requestId, NvComputer* computer, QString error);
+    void quitAppSucceeded(int requestId, NvComputer* computer);
+    void quitTaskFinished(NvComputer* computer);
 
 private:
     void run()
     {
+        struct FinishNotifier {
+            PendingQuitTask* task;
+            ~FinishNotifier() {
+                emit task->quitTaskFinished(task->m_Computer);
+            }
+        } finishNotifier{this};
+
         NvHTTP http(m_Computer);
+        auto reportFailure = [&](const QString& message) {
+            emit quitAppFailed(m_RequestId, m_Computer, message);
+        };
+        auto ownsPendingRequest = [&]() {
+            QReadLocker lock(&m_Computer->lock);
+            return m_Computer->pendingQuit &&
+                    m_Computer->pendingQuitRequestId == m_RequestId;
+        };
+        auto replacementIdentityMatches = [&](const QVector<NvApp>& appList,
+                                               bool appListComplete,
+                                               quint64 catalogGeneration) {
+            if (m_ReplacementAppId == 0) {
+                return true;
+            }
+            if (!appListComplete) {
+                return m_ReplacementAllowIncompleteCatalog &&
+                        catalogGeneration == m_ReplacementCatalogGeneration;
+            }
+            if (!m_ReplacementAllowIncompleteCatalog &&
+                    catalogGeneration != m_ReplacementCatalogGeneration) {
+                return false;
+            }
+            int idMatches = 0;
+            int idUuidMatches = 0;
+            int exactMatches = 0;
+            for (const NvApp& candidate : appList) {
+                if (candidate.id != m_ReplacementAppId) {
+                    continue;
+                }
+                idMatches++;
+                if (candidate.uuid == m_ReplacementAppUuid) {
+                    idUuidMatches++;
+                    if (candidate.name == m_ReplacementAppName) {
+                        exactMatches++;
+                    }
+                }
+            }
+            const bool uniquelyAddressable = !m_ReplacementAppUuid.isEmpty()
+                    ? idUuidMatches == 1
+                    : idMatches == 1;
+            return exactMatches == 1 && uniquelyAddressable;
+        };
+        auto replacementStillAuthorized = [&]() {
+            if (m_ReplacementAppId == 0) {
+                return true;
+            }
+            bool appListComplete = false;
+            quint64 catalogGeneration = 0;
+            const QVector<NvApp> appList = m_Computer->snapshotAppList(
+                        &appListComplete, nullptr, &catalogGeneration);
+            return replacementIdentityMatches(appList, appListComplete,
+                                              catalogGeneration);
+        };
+        const bool hasExpectedRunningIdentity =
+                !m_ExpectedRunningAppUuid.isEmpty() ||
+                !m_ExpectedRunningAppName.isEmpty();
+        quint64 confirmedRunningCatalogGeneration = 0;
+        bool confirmedRunningCatalogComplete = false;
+        auto expectedRunningIdentityMatches = [&](const QVector<NvApp>& appList,
+                                                  bool appListComplete) {
+            if (!hasExpectedRunningIdentity) {
+                // Standalone and GUI shared-catalog callers do not supply a
+                // confirmed running identity and retain existing checks.
+                return true;
+            }
+            if (m_ExpectedAppId == 0) {
+                return false;
+            }
+            if (!appListComplete) {
+                // Only a complete shared catalog can verify the running row;
+                // incomplete/direct-fetch flows retain host numeric checks.
+                return true;
+            }
+            int idMatches = 0;
+            int idUuidMatches = 0;
+            int exactMatches = 0;
+            for (const NvApp& candidate : appList) {
+                if (candidate.id != m_ExpectedAppId) {
+                    continue;
+                }
+                idMatches++;
+                if (candidate.uuid == m_ExpectedRunningAppUuid) {
+                    idUuidMatches++;
+                    if (candidate.name == m_ExpectedRunningAppName) {
+                        exactMatches++;
+                    }
+                }
+            }
+            // The host only reports currentgame as a numeric ID, so duplicate
+            // numeric-ID rows are ambiguous for a host-wide cancel even when
+            // the supplied UUID matches one of them.
+            if (idMatches != 1 || exactMatches != 1) {
+                return false;
+            }
+            if (!m_ExpectedRunningAppUuid.isEmpty() && idUuidMatches != 1) {
+                return false;
+            }
+            return true;
+        };
+        auto runningIdentityStillAuthorized = [&]() {
+            if (!hasExpectedRunningIdentity) {
+                return true;
+            }
+            bool appListComplete = false;
+            quint64 catalogGeneration = 0;
+            const QVector<NvApp> appList = m_Computer->snapshotAppList(
+                        &appListComplete, nullptr, &catalogGeneration);
+            if (!appListComplete) {
+                return true;
+            }
+            if (!expectedRunningIdentityMatches(appList, true)) {
+                return false;
+            }
+            confirmedRunningCatalogGeneration = catalogGeneration;
+            confirmedRunningCatalogComplete = true;
+            return true;
+        };
 
         try {
-            if (m_Computer->currentGameId != 0) {
-                http.quitApp();
-            }
-        } catch (const GfeHttpResponseException& e) {
+            // Do not issue the host-wide cancel if the cached running app
+            // changed since the user confirmed quitting it.
+            bool expectedMatches = false;
+            bool needHostIdleCheck = false;
+            bool failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
+                if (!m_Computer->pendingQuit ||
+                        m_Computer->pendingQuitRequestId != m_RequestId) {
+                    // Superseded by a newer quit request; that requester has
+                    // already settled this older request.
+                    return;
+                }
+                if (m_Computer->currentGameId == m_ExpectedAppId) {
+                    expectedMatches = true;
+                } else if (m_ExpectedAppId != 0 && m_Computer->currentGameId == 0) {
+                    // The app exited itself and a poll recorded idle first.
+                    // Verify the host is still idle without sending cancel.
+                    needHostIdleCheck = true;
+                } else {
+                    failQuit = true;
+                }
             }
+            if (!expectedMatches && !needHostIdleCheck) {
+                if (failQuit) {
+                    reportFailure(tr("The running application changed before it could be quit. Please try again."));
+                }
+                return;
+            }
+
+            auto failWithoutCancel = [&]() {
+                reportFailure(tr("The running application changed before it could be quit. Please try again."));
+            };
+
+            if (!replacementStillAuthorized()) {
+                reportFailure(tr("The selected application could not be verified before quitting."));
+                return;
+            }
+
+            quint64 verifiedGeneration = 0;
+            quint64 verifiedIdleTimestamp = 0;
+
+            // Verify the live host app immediately before any host-wide
+            // cancel. Retry transient read failures a few times before
+            // declaring the target unverified; confirmed idle/different states
+            // still resolve immediately.
+            auto verifyHostRunningApp = [&](quint64* generation, quint64* idleTimestamp) {
+                std::exception_ptr lastException;
+                const int kHostVerificationAttempts = 3;
+                for (int attempt = 0; attempt < kHostVerificationAttempts; attempt++) {
+                    try {
+                        return http.getVerifiedRunningApp(generation, idleTimestamp);
+                    } catch (...) {
+                        lastException = std::current_exception();
+                        if (attempt + 1 < kHostVerificationAttempts) {
+                            qWarning() << "Transient failure verifying quit target for"
+                                       << m_Computer->name << "- retrying";
+                            QThread::msleep(250);
+                        }
+                    }
+                }
+                std::rethrow_exception(lastException);
+            };
+            const int hostRunningAppId = verifyHostRunningApp(&verifiedGeneration,
+                                                              &verifiedIdleTimestamp);
+            if (m_ExpectedAppId == 0 || needHostIdleCheck) {
+                // Cached-idle standalone quit and a positive target that is
+                // already cached idle must still contact the host so a new
+                // session started since discovery is not reported as quit.
+                if (hostRunningAppId != 0) {
+                    failWithoutCancel();
+                    return;
+                }
+            } else if (hostRunningAppId == 0) {
+                // Host already reports idle: treat the target as stopped
+                // without sending a host-wide cancel.
+            } else if (hostRunningAppId != m_ExpectedAppId) {
+                failWithoutCancel();
+                return;
+            } else {
+                if (!ownsPendingRequest()) {
+                    return;
+                }
+                if (!replacementStillAuthorized()) {
+                    reportFailure(tr("The selected application could not be verified before quitting."));
+                    return;
+                }
+                if (!runningIdentityStillAuthorized()) {
+                    failWithoutCancel();
+                    return;
+                }
+                {
+                    QWriteLocker lock(&m_Computer->lock);
+                    if (!m_Computer->pendingQuit ||
+                            m_Computer->pendingQuitRequestId != m_RequestId) {
+                        return;
+                    }
+                    // Recheck the cached observation and current complete
+                    // catalog immediately before the host-wide cancel. Polling
+                    // may have committed a remapped or duplicated catalog
+                    // after the earlier snapshot check.
+                    const int cachedRunningAppId = m_Computer->currentGameId;
+                    const bool replacementInvalid = !replacementIdentityMatches(
+                            m_Computer->appList, m_Computer->appListComplete,
+                            m_Computer->catalogGeneration);
+                    const bool runningIdentityInvalid = hasExpectedRunningIdentity &&
+                            !expectedRunningIdentityMatches(m_Computer->appList,
+                                                            m_Computer->appListComplete);
+                    const bool runningCatalogChanged = hasExpectedRunningIdentity &&
+                            m_Computer->appListComplete &&
+                            confirmedRunningCatalogComplete &&
+                            m_Computer->catalogGeneration != confirmedRunningCatalogGeneration;
+                    if ((cachedRunningAppId != 0 &&
+                         cachedRunningAppId != m_ExpectedAppId) ||
+                            replacementInvalid ||
+                            runningIdentityInvalid ||
+                            runningCatalogChanged) {
+                        failQuit = true;
+                    }
+                }
+                if (failQuit) {
+                    failWithoutCancel();
+                    return;
+                }
+                // Residual remote race: the host can still change apps between
+                // the verified preflight above and this host-wide cancel.
+                http.quitApp(&verifiedGeneration, &verifiedIdleTimestamp);
+            }
+
+            // Host is verified idle. Record the idle boundary so late poll
+            // replies for the old app cannot restore its running ID, then
+            // treat cached expected-ID observations at/before the boundary as
+            // pre-verification stale and newer ones as successors.
+            bool publishCompletion = false;
+            failQuit = false;
+            for (int settleAttempt = 0; settleAttempt < 2; settleAttempt++) {
+                bool needsFreshIdleVerification = false;
+                publishCompletion = false;
+                failQuit = false;
+                {
+                    QWriteLocker lock(&m_Computer->lock);
+                    if (!m_Computer->pendingQuit ||
+                            m_Computer->pendingQuitRequestId != m_RequestId) {
+                        return;
+                    }
+                    const bool cachedIdle = m_Computer->currentGameId == 0;
+                    const bool expectedIdMatches = m_Computer->currentGameId == m_ExpectedAppId;
+                    const bool generationMatches = m_ExpectedAppId == 0 ||
+                            m_Computer->runningStateGeneration == verifiedGeneration;
+                    const bool preVerificationStale = m_ExpectedAppId != 0 &&
+                            expectedIdMatches &&
+                            (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp ||
+                             (m_Computer->runningStateObservationTimestamp == verifiedIdleTimestamp &&
+                              generationMatches));
+                    if (verifiedIdleTimestamp != 0) {
+                        m_Computer->verifiedIdleTimestamp = verifiedIdleTimestamp;
+                        if (m_Computer->runningStateObservationTimestamp < verifiedIdleTimestamp) {
+                            m_Computer->runningStateObservationTimestamp = verifiedIdleTimestamp;
+                        }
+                    }
+                    if (cachedIdle || (expectedIdMatches && (m_ExpectedAppId == 0 || preVerificationStale))) {
+                        m_Computer->currentGameId = 0;
+                        publishCompletion = true;
+                    } else if (expectedIdMatches) {
+                        // A poll response timestamped after the quit boundary
+                        // can still contain a pre-cancel sample that arrived
+                        // late. Obtain a fresh live idle observation before
+                        // declaring the quit conflicting.
+                        needsFreshIdleVerification = true;
+                    } else {
+                        // A successor app was observed; let that state stand
+                        // and report the cancelled quit attempt.
+                        failQuit = true;
+                    }
+                }
+
+                if (!needsFreshIdleVerification) {
+                    break;
+                }
+                if (settleAttempt + 1 >= 2) {
+                    failQuit = true;
+                    publishCompletion = false;
+                    break;
+                }
+                if (!ownsPendingRequest()) {
+                    return;
+                }
+                const int freshHostRunningAppId =
+                        verifyHostRunningApp(&verifiedGeneration, &verifiedIdleTimestamp);
+                if (freshHostRunningAppId != 0) {
+                    // The running app (same-ID replacement or another app) is
+                    // confirmed present after the cancel; do not clear it.
+                    failQuit = true;
+                    publishCompletion = false;
+                    break;
+                }
+            }
+            if (publishCompletion) {
+                emit quitAppSucceeded(m_RequestId, m_Computer);
+            } else if (failQuit) {
+                reportFailure(tr("The running application changed before it could be quit. Please try again."));
+            }
+        } catch (const GfeHttpResponseException& e) {
             if (e.getStatusCode() == 599) {
                 // 599 is a special code we make a custom message for
-                emit quitAppFailed(tr("The running game wasn't started by this PC. "
+                reportFailure(tr("The running game wasn't started by this PC. "
                                       "You must quit the game on the host PC manually or use the device that originally started the game."));
             }
             else {
-                emit quitAppFailed(e.toQString());
+                reportFailure(e.toQString());
             }
         } catch (const QtNetworkReplyException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
-            }
-            emit quitAppFailed(e.toQString());
+            reportFailure(e.toQString());
+        } catch (const std::exception& e) {
+            reportFailure(QString::fromUtf8(e.what()));
         }
     }
 
     NvComputer* m_Computer;
+    int m_ExpectedAppId;
+    int m_RequestId;
+    int m_ReplacementAppId;
+    QString m_ReplacementAppUuid;
+    QString m_ReplacementAppName;
+    quint64 m_ReplacementCatalogGeneration;
+    bool m_ReplacementAllowIncompleteCatalog;
+    QString m_ExpectedRunningAppUuid;
+    QString m_ExpectedRunningAppName;
 };
 
-void ComputerManager::quitRunningApp(NvComputer* computer)
+int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
+                                    int replacementAppId,
+                                    QString replacementAppUuid,
+                                    QString replacementAppName,
+                                    quint64 replacementCatalogGeneration,
+                                    bool replacementAllowIncompleteCatalog,
+                                    QString expectedRunningAppUuid,
+                                    QString expectedRunningAppName)
 {
-    QWriteLocker lock(&computer->lock);
-    computer->pendingQuit = true;
+    int previousRequestId = 0;
+    int requestId;
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->deleteRequested || computer->deleteScheduled) {
+            return 0;
+        }
+        if (computer->pendingQuit && computer->pendingQuitRequestId != 0) {
+            previousRequestId = computer->pendingQuitRequestId;
+        }
+        requestId = m_NextQuitRequestId++;
+        computer->pendingQuit = true;
+        computer->pendingQuitRequestId = requestId;
+        computer->quitVerificationInFlight = true;
+        ++computer->activeQuitTasks;
+    }
 
-    PendingQuitTask* quit = new PendingQuitTask(this, computer);
+    PendingQuitTask* quit = new PendingQuitTask(this, computer, expectedAppId, requestId,
+                                                 replacementAppId, replacementAppUuid,
+                                                 replacementAppName,
+                                                 replacementCatalogGeneration,
+                                                 replacementAllowIncompleteCatalog,
+                                                 expectedRunningAppUuid,
+                                                 expectedRunningAppName);
     QThreadPool::globalInstance()->start(quit);
+
+    if (previousRequestId != 0 && previousRequestId != requestId) {
+        emit quitAppCompleted(previousRequestId,
+                              QVariant(tr("Quit request was superseded by a newer request.")));
+    }
+    return requestId;
 }
 
 void ComputerManager::stopPollingAsync()
@@ -1370,7 +2308,8 @@ public:
           m_Address(address),
           m_MdnsIpv6Address(mdnsIpv6Address),
           m_Mdns(mdns),
-          m_AboutToQuit(false)
+          m_AboutToQuit(false),
+          m_AddFailureReported(false)
     {
         connect(this, &PendingAddTask::computerAddCompleted,
                 computerManager, &ComputerManager::computerAddCompleted);
@@ -1389,6 +2328,15 @@ private:
     void handleAboutToQuit()
     {
         m_AboutToQuit = true;
+    }
+
+    void reportAddFailure(bool detectedPortBlocking)
+    {
+        if (m_Mdns || m_AboutToQuit || m_AddFailureReported) {
+            return;
+        }
+        m_AddFailureReported = true;
+        emit computerAddCompleted(false, detectedPortBlocking);
     }
 
     QString fetchServerInfo(NvHTTP& http)
@@ -1424,9 +2372,12 @@ private:
             if (!m_Mdns) {
                 unsigned int portTestResult;
 
-                if (m_ComputerManager->m_Prefs->detectNetworkBlocking) {
+                if (!m_AboutToQuit && !ComputerManager::isShuttingDown() &&
+                        m_ComputerManager->m_Prefs->detectNetworkBlocking) {
                     // We failed to connect to the specified PC. Let's test to make sure this network
                     // isn't blocking Moonlight, so we can tell the user about it.
+                    // Do not start this potentially slow helper once shutdown
+                    // drain has begun.
                     portTestResult = LiTestClientConnectivity("qt.conntest.moonlight-stream.org", 443,
                                                               ML_PORT_FLAG_TCP_47984 | ML_PORT_FLAG_TCP_47989);
                 }
@@ -1434,7 +2385,7 @@ private:
                     portTestResult = 0;
                 }
 
-                emit computerAddCompleted(false, portTestResult != 0 && portTestResult != ML_TEST_RESULT_INCONCLUSIVE);
+                reportAddFailure(portTestResult != 0 && portTestResult != ML_TEST_RESULT_INCONCLUSIVE);
             }
             return QString();
         }
@@ -1442,6 +2393,10 @@ private:
 
     void run()
     {
+        if (ComputerManager::isShuttingDown()) {
+            reportAddFailure(false);
+            return;
+        }
         NvHTTP http(m_Address, 0, QSslCertificate());
 
         qInfo() << "Processing new PC at" << m_Address.toString() << "from" << (m_Mdns ? "mDNS" : "user") << "with IPv6 address" << m_MdnsIpv6Address.toString();
@@ -1454,11 +2409,19 @@ private:
             serverInfo = fetchServerInfo(http);
         }
         if (serverInfo.isEmpty()) {
+            reportAddFailure(false);
             return;
         }
 
         // Create initial newComputer using HTTP serverinfo with no pinned cert
-        NvComputer* newComputer = new NvComputer(http, serverInfo);
+        std::unique_ptr<NvComputer> newComputer;
+        try {
+            newComputer.reset(new NvComputer(http, serverInfo));
+        } catch (...) {
+            qWarning() << "Failed to parse server info for" << m_Address.toString();
+            reportAddFailure(false);
+            return;
+        }
 
         // Check if we have a record of this host UUID to pull the pinned cert
         NvComputer* existingComputer;
@@ -1471,16 +2434,43 @@ private:
         }
 
         // Fetch serverinfo again over HTTPS with the pinned cert
+        bool httpsModesReplaced = false;
         if (existingComputer != nullptr) {
             Q_ASSERT(http.httpsPort() != 0);
             serverInfo = fetchServerInfo(http);
             if (serverInfo.isEmpty()) {
+                reportAddFailure(false);
                 return;
             }
 
+            // Only replace bootstrap display modes when this fetch actually used
+            // the pinned HTTPS path (not HTTP fallback for a host without a cert).
+            const bool pinnedHttpsFetch = !http.serverCert().isNull() && http.httpsPort() != 0;
+
             // Update the polled computer with the HTTPS information
-            NvComputer httpsComputer(http, serverInfo);
-            newComputer->update(httpsComputer);
+            try {
+                NvComputer httpsComputer(http, serverInfo);
+                newComputer->update(httpsComputer);
+                if (pinnedHttpsFetch) {
+                    // Do not promote unauthenticated HTTP bootstrap modes. Replace
+                    // them with the pinned HTTPS result (empty if parsing was
+                    // rejected or the authenticated list is empty). For existing
+                    // hosts, an empty result leaves cached modes intact because
+                    // update() ignores empty lists.
+                    newComputer->displayModes = httpsComputer.displayModes;
+                    httpsModesReplaced = true;
+                }
+            } catch (...) {
+                qWarning() << "Failed to parse HTTPS server info for" << m_Address.toString();
+                reportAddFailure(false);
+                return;
+            }
+        }
+
+        if (hasDuplicateNonzeroAppIds(newComputer->appList) && newComputer->apolloVersion.isEmpty()) {
+            qWarning() << "Rejecting duplicate app IDs for non-Apollo host" << newComputer->name;
+            reportAddFailure(false);
+            return;
         }
 
         // Update addresses depending on the context
@@ -1493,7 +2483,8 @@ private:
             }
 
             // Get the WAN IP address using STUN if we're on mDNS over IPv4
-            if (QHostAddress(newComputer->localAddress.address()).protocol() == QAbstractSocket::IPv4Protocol) {
+            if (!m_AboutToQuit && !ComputerManager::isShuttingDown() &&
+                    QHostAddress(newComputer->localAddress.address()).protocol() == QAbstractSocket::IPv4Protocol) {
                 quint32 addr;
                 int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
                 if (err == 0) {
@@ -1539,9 +2530,24 @@ private:
             }
 
             if (existingComputer != nullptr) {
+                if (existingComputer->isDeletePending()) {
+                    m_ComputerManager->m_Lock.unlock();
+                    qWarning() << "Rejecting add for host pending deletion:" << newComputer->name;
+                    if (!m_Mdns) {
+                        reportAddFailure(false);
+                    }
+                    return;
+                }
+
+                // If another add inserted this UUID before we could run the
+                // pinned HTTPS fetch, never promote unauthenticated HTTP modes.
+                if (!httpsModesReplaced) {
+                    newComputer->displayModes.clear();
+                }
+
                 // Fold it into the existing PC
                 bool changed = existingComputer->update(*newComputer);
-                delete newComputer;
+                newComputer.reset();
 
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
@@ -1558,22 +2564,25 @@ private:
                 }
             }
             else {
+                NvComputer* addedComputer = newComputer.release();
+
                 // Store this in our active sets
-                m_ComputerManager->m_KnownHosts[newComputer->uuid] = newComputer;
+                m_ComputerManager->m_KnownHosts[addedComputer->uuid] = addedComputer;
 
                 // Start polling if enabled (write lock required)
-                m_ComputerManager->startPollingComputer(newComputer);
+                m_ComputerManager->startPollingComputer(addedComputer);
 
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
 
                 // If this wasn't added via mDNS but it is a RFC 1918 IPv4 address and not a VPN,
                 // go ahead and do the STUN request now to populate an external address.
-                if (!m_Mdns && addressIsSiteLocalV4 && newComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
+                if (!m_AboutToQuit && !ComputerManager::isShuttingDown() &&
+                        !m_Mdns && addressIsSiteLocalV4 && addedComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
                     quint32 addr;
                     int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
                     if (err == 0) {
-                        newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
+                        addedComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
                     }
                     else {
                         qWarning() << "STUN failed to get WAN address:" << err;
@@ -1586,7 +2595,7 @@ private:
                 }
 
                 // Tell our client about this new PC
-                emit computerStateChanged(newComputer);
+                emit computerStateChanged(addedComputer);
             }
         }
     }
@@ -1596,10 +2605,18 @@ private:
     NvAddress m_MdnsIpv6Address;
     bool m_Mdns;
     bool m_AboutToQuit;
+    bool m_AddFailureReported;
 };
 
 void ComputerManager::addNewHost(NvAddress address, bool mdns, NvAddress mdnsIpv6Address)
 {
+    if (isShuttingDown()) {
+        qWarning() << "Ignoring host add during shutdown:" << address.toString();
+        if (!mdns) {
+            emit computerAddCompleted(false, false);
+        }
+        return;
+    }
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for serverinfo query to complete
     PendingAddTask* addTask = new PendingAddTask(this, address, mdnsIpv6Address, mdns);
