@@ -12,9 +12,12 @@ struct LiveAppResolution
 // numeric ID rebind to a different app. A unique known UUID wins (including
 // after a numeric ID change); otherwise a unique numeric ID is used only when
 // the selected row and live row do not carry conflicting known identities.
-LiveAppResolution resolveLiveAppForSelection(const NvApp& selected, const QVector<NvApp>& liveApps)
+LiveAppResolution resolveLiveAppForSelection(const NvApp& selected,
+                                                const QVector<NvApp>& liveApps,
+                                                const QHash<QString, int>* originalUuidCounts = nullptr)
 {
     LiveAppResolution resolution;
+    bool uuidReassignmentBlocked = false;
 
     int uuidMatches = 0;
     if (!selected.uuid.isEmpty()) {
@@ -27,8 +30,13 @@ LiveAppResolution resolveLiveAppForSelection(const NvApp& selected, const QVecto
             }
         }
         if (uuidMatches == 1) {
-            resolution.index = uuidMatchIndex;
-            return resolution;
+            const bool originalUuidUnique = originalUuidCounts == nullptr ||
+                    originalUuidCounts->value(selected.uuid) == 1;
+            if (originalUuidUnique) {
+                resolution.index = uuidMatchIndex;
+                return resolution;
+            }
+            uuidReassignmentBlocked = true;
         }
     }
 
@@ -62,8 +70,10 @@ LiveAppResolution resolveLiveAppForSelection(const NvApp& selected, const QVecto
         return resolution;
     }
 
-    // Ambiguous numeric IDs or duplicate selected UUIDs cannot be verified.
-    if (idMatches > 1 || (idMatches == 0 && uuidMatches > 1)) {
+    // Ambiguous numeric IDs, duplicate selected UUIDs, or a UUID-only
+    // reassignment blocked by original ambiguity cannot be verified.
+    if (uuidReassignmentBlocked || idMatches > 1 ||
+            (idMatches == 0 && uuidMatches > 1)) {
         resolution.conflict = true;
     }
     return resolution;
@@ -594,7 +604,9 @@ bool AppModel::matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,
                                            int* matchedRowIndex) const
 {
     int matchIndex = -1;
-    if (!identity.uuid.isEmpty() && uuidCounts.value(identity.uuid) == 1) {
+    if (!identity.uuid.isEmpty() &&
+            uuidCounts.value(identity.uuid) == 1 &&
+            m_VerifiedCatalogUuidCounts.value(identity.uuid) == 1) {
         for (int i = 0; i < appList.size(); i++) {
             const NvApp& app = appList.at(i);
             if (!app.uuid.isEmpty() && app.uuid == identity.uuid) {
@@ -643,7 +655,8 @@ bool AppModel::matchKeptVisibleHiddenApp(KeptVisibleHiddenApp& identity,
     const NvApp& matched = appList.at(matchIndex);
     identity.lastId = matched.id;
     if (identity.uuid.isEmpty() && !matched.uuid.isEmpty() &&
-            uuidCounts.value(matched.uuid) == 1) {
+            uuidCounts.value(matched.uuid) == 1 &&
+            m_VerifiedCatalogUuidCounts.value(matched.uuid) == 1) {
         identity.uuid = matched.uuid;
     }
     if (matchedRowIndex != nullptr) {
@@ -1006,11 +1019,18 @@ bool AppModel::setAppHidden(int appIndex, bool hidden)
     const NvApp selectedApp = m_VisibleApps.at(appIndex);
     const int selectedId = selectedApp.id;
     const QString selectedUuid = selectedApp.uuid;
+    QHash<QString, int> originalUuidCounts;
+    for (const NvApp& app : m_AllApps) {
+        if (!app.uuid.isEmpty()) {
+            originalUuidCounts[app.uuid]++;
+        }
+    }
 
     {
         QWriteLocker lock(&m_Computer->lock);
 
-        const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_Computer->appList);
+        const LiveAppResolution resolution = resolveLiveAppForSelection(
+                    selectedApp, m_Computer->appList, &originalUuidCounts);
         if (resolution.index < 0 && resolution.conflict) {
             // A stale row may update a retained entry by unique identity when
             // no live row is present, but never an ambiguous or conflicting
@@ -1171,11 +1191,18 @@ bool AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
     const NvApp selectedApp = m_VisibleApps.at(appIndex);
     const int selectedId = selectedApp.id;
     const QString selectedUuid = selectedApp.uuid;
+    QHash<QString, int> originalUuidCounts;
+    for (const NvApp& app : m_AllApps) {
+        if (!app.uuid.isEmpty()) {
+            originalUuidCounts[app.uuid]++;
+        }
+    }
 
     {
         QWriteLocker lock(&m_Computer->lock);
 
-        const LiveAppResolution resolution = resolveLiveAppForSelection(selectedApp, m_Computer->appList);
+        const LiveAppResolution resolution = resolveLiveAppForSelection(
+                    selectedApp, m_Computer->appList, &originalUuidCounts);
         if (resolution.index < 0 && (directLaunch || resolution.conflict)) {
             // An opt-in must be backed by a verified current live row, and a
             // conflicting or ambiguous selection must never rewrite state.
