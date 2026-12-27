@@ -723,6 +723,7 @@ void ComputerManager::handleComputerStateChanged(NvComputer* computer)
             requestId = computer->pendingQuitRequestId;
             computer->pendingQuit = false;
             computer->pendingQuitRequestId = 0;
+            computer->pendingQuitDispatchCommitted = false;
             completed = true;
         }
     }
@@ -756,6 +757,7 @@ void ComputerManager::handleQuitAppSucceeded(int requestId, NvComputer* computer
             computer->quitVerificationInFlight = false;
             computer->pendingQuit = false;
             computer->pendingQuitRequestId = 0;
+            computer->pendingQuitDispatchCommitted = false;
             if (computer->currentGameId == 0) {
                 reportSuccess = true;
             }
@@ -797,6 +799,7 @@ void ComputerManager::handleQuitAppFailed(int requestId, NvComputer* computer, Q
         else {
             computer->pendingQuit = false;
             computer->pendingQuitRequestId = 0;
+            computer->pendingQuitDispatchCommitted = false;
             computer->quitVerificationInFlight = false;
             reportFailure = true;
         }
@@ -2106,6 +2109,14 @@ private:
                             runningCatalogChanged) {
                         failQuit = true;
                     }
+                    else {
+                        // Commit to host dispatch atomically with the request
+                        // ownership check above, so a concurrent
+                        // quitRunningApp() can distinguish a request that is
+                        // already dispatching (or whose outcome is unknown)
+                        // from one that can still be safely superseded.
+                        m_Computer->pendingQuitDispatchCommitted = true;
+                    }
                 }
                 if (failQuit) {
                     failWithoutCancel();
@@ -2234,11 +2245,20 @@ int ComputerManager::quitRunningApp(NvComputer* computer, int expectedAppId,
             return 0;
         }
         if (computer->pendingQuit && computer->pendingQuitRequestId != 0) {
+            if (computer->pendingQuitDispatchCommitted) {
+                // The previous worker has already committed to host dispatch
+                // (or its outcome is still unknown). It cannot be prevented
+                // from acting, so do not supersede it or emit a terminal
+                // superseded result for it. The caller treats 0 as "not
+                // started".
+                return 0;
+            }
             previousRequestId = computer->pendingQuitRequestId;
         }
         requestId = m_NextQuitRequestId++;
         computer->pendingQuit = true;
         computer->pendingQuitRequestId = requestId;
+        computer->pendingQuitDispatchCommitted = false;
         computer->quitVerificationInFlight = true;
         ++computer->activeQuitTasks;
     }

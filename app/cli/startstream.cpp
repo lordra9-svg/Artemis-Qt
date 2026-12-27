@@ -286,7 +286,7 @@ public:
                     if (m_QuitRequestId == 0) {
                         m_AwaitingQuitCompletion = false;
                         setState(StateFailure);
-                        emit q->failed(QObject::tr("Quitting app failed, reason: the host is being removed"));
+                        emit q->failed(QObject::tr("Quitting app failed, reason: the quit request could not be started"));
                         return;
                     }
                 }

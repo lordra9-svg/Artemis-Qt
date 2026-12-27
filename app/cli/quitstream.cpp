@@ -89,6 +89,11 @@ public:
                         runningAppId = event.computer->currentGameId;
                     }
                     m_QuitRequestId = m_ComputerManager->quitRunningApp(event.computer, runningAppId);
+                    if (m_QuitRequestId == 0) {
+                        m_State = StateFailure;
+                        emit q->failed(QObject::tr("Quitting app failed, reason: the quit request could not be started."));
+                        return;
+                    }
                 } else {
                     m_State = StateFailure;
                     QString msg = QObject::tr("Computer %1 has not been paired. "

@@ -31,6 +31,7 @@ private:
 
     bool pendingQuit;
     int pendingQuitRequestId = 0;
+    bool pendingQuitDispatchCommitted = false;
     bool quitVerificationInFlight = false;
     int activeQuitTasks = 0;
     int activeCatalogFetches = 0;

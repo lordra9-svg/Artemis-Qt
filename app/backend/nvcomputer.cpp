@@ -659,6 +659,7 @@ NvComputer::NvComputer(QSettings& settings)
     this->serverCodecModeSupport = 0;
     this->pendingQuit = false;
     this->pendingQuitRequestId = 0;
+    this->pendingQuitDispatchCommitted = false;
     this->activeQuitTasks = 0;
     this->activeCatalogFetches = 0;
     this->deleteRequested = false;
@@ -899,6 +900,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     this->state = NvComputer::CS_ONLINE;
     this->pendingQuit = false;
     this->pendingQuitRequestId = 0;
+    this->pendingQuitDispatchCommitted = false;
     this->quitVerificationInFlight = false;
     this->activeQuitTasks = 0;
     this->activeCatalogFetches = 0;
