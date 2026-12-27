@@ -1809,8 +1809,9 @@ bool Session::startConnectionAsync()
     // have time to read any messages present on the segue
     SDL_Delay(1500);
 
-    // The caller authorized an explicit launch or resume decision. Refuse to
-    // send a mismatched verb if the host running state changed in the meantime.
+    // The caller authorized an explicit launch or resume decision. The host
+    // running state is freshly verified below before choosing the launch/resume
+    // verb, and a mismatched verb is refused.
     // GUI/ComputerModel sessions also require an authoritative catalog even
     // after a switch flow stopped the old app; that authority refusal is
     // intentional. CLI sessions launched from an independently fetched catalog
@@ -1871,6 +1872,24 @@ bool Session::startConnectionAsync()
         emit displayLaunchError(tr("Automatic Direct Launch is no longer authorized for %1. Please try again.").arg(m_App.name));
         return false;
     }
+    // Cached running state can be stale once polling stops, and Apollo's
+    // /resume handler ignores the requested app ID. Freshly verify the host
+    // running app id before choosing the launch/resume verb so a stale cached
+    // comparison cannot authorize resuming the wrong application.
+    try {
+        NvHTTP http(m_Computer);
+        runningAppId = http.getVerifiedRunningApp();
+    } catch (const GfeHttpResponseException& e) {
+        emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
+        return false;
+    } catch (const QtNetworkReplyException& e) {
+        emit displayLaunchError(e.toQString());
+        return false;
+    } catch (const std::exception& e) {
+        emit displayLaunchError(QString::fromUtf8(e.what()));
+        return false;
+    }
+
     const int expectedRunningAppId = m_Resume ? m_App.id : 0;
     if (runningAppId != expectedRunningAppId) {
         emit displayLaunchError(tr("The running application changed before the session could start."));

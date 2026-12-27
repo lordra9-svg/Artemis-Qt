@@ -113,6 +113,7 @@ public:
                                                                      &catalogGeneration);
                 const quint64 fetchBaselineGeneration = catalogGeneration;
                 bool explicitlyFetched = false;
+                int fetchedRunningAppId = -1;
 
                 if (appListComplete && !appList.isEmpty() &&
                         !ComputerManager::isAppListAdmissible(appList, m_Computer->apolloVersion)) {
@@ -140,6 +141,13 @@ public:
                     try {
                         NvHTTP http{m_Computer};
                         appList = http.getAppList(&fetchedComplete);
+                        if (fetchedComplete) {
+                            // Polling stops after discovery and a direct
+                            // catalog fetch does not update the cached
+                            // currentGameId, so fetch the fresh running app
+                            // id from the host too.
+                            fetchedRunningAppId = http.getVerifiedRunningApp();
+                        }
                     } catch (const std::exception& e) {
                         fetchFailed = true;
                         fetchError = QString::fromUtf8(e.what());
@@ -235,7 +243,11 @@ public:
                     m_SelectedFromDirectFetch = explicitlyFetched;
                     m_SelectedCatalogGeneration = fetchBaselineGeneration;
                     m_TimeoutTimer->stop();
-                    const int runningAppId = getCurrentGameId();
+                    // Polling has stopped and a direct catalog fetch does not
+                    // update the cached currentGameId, so use the freshly
+                    // verified host running app id for the explicit fetch.
+                    const int runningAppId = explicitlyFetched ? fetchedRunningAppId
+                                                               : getCurrentGameId();
                     const bool selectedIsRunning = runningAppId != 0 && runningAppId == app.id;
                     if (selectedIsRunning && !isRunningAppUnambiguous(appList, runningAppId, index)) {
                         setState(StateFailure);
