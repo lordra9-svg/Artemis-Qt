@@ -1409,10 +1409,16 @@ private:
             bool hostOwnsLaunchedApp = false;
             bool quitVerificationFailed = false;
             QString quitWarning;
+            quint64 verifiedRunningStateGeneration = 0;
+            quint64 verifiedObservationTimestamp = 0;
             const int kVerificationAttempts = 3;
             for (int attempt = 0; attempt < kVerificationAttempts; attempt++) {
                 try {
-                    const int hostRunningAppId = http.getVerifiedRunningApp();
+                    verifiedRunningStateGeneration = 0;
+                    verifiedObservationTimestamp = 0;
+                    const int hostRunningAppId =
+                            http.getVerifiedRunningApp(&verifiedRunningStateGeneration,
+                                                       &verifiedObservationTimestamp);
                     if (hostRunningAppId == 0) {
                         qInfo() << "Host is already idle after session ended for" << m_Session->m_App.name;
                     } else if (hostRunningAppId != m_Session->m_App.id) {
@@ -1461,7 +1467,14 @@ private:
                 {
                     QReadLocker lock(&m_Session->m_Computer->lock);
                     const int cachedRunningAppId = m_Session->m_Computer->currentGameId;
-                    if (cachedRunningAppId != 0 && cachedRunningAppId != m_Session->m_App.id) {
+                    // Ignore a conflicting cached app ID whose observation
+                    // predates the verified host read; only a newer cached
+                    // observation represents a genuine app switch.
+                    const bool cachedObservationIsNewer =
+                            m_Session->m_Computer->runningStateObservationTimestamp >
+                            verifiedObservationTimestamp;
+                    if (cachedRunningAppId != 0 && cachedRunningAppId != m_Session->m_App.id &&
+                            cachedObservationIsNewer) {
                         cachedRunningAppChanged = true;
                         quitRequestFailed = true;
                         quitRequestWarning = Session::tr("The host PC is now running a different application. %1 was not quit; please check the host PC.")

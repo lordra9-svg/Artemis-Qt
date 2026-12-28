@@ -2113,8 +2113,14 @@ private:
                             m_Computer->appListComplete &&
                             confirmedRunningCatalogComplete &&
                             m_Computer->catalogGeneration != confirmedRunningCatalogGeneration;
-                    if ((cachedRunningAppId != 0 &&
-                         cachedRunningAppId != m_ExpectedAppId) ||
+                    // Ignore a conflicting cached app ID whose observation
+                    // predates the verified host read; only a newer cached
+                    // observation represents a genuine app switch.
+                    const bool cachedRunningAppChanged =
+                            cachedRunningAppId != 0 &&
+                            cachedRunningAppId != m_ExpectedAppId &&
+                            m_Computer->runningStateObservationTimestamp > verifiedIdleTimestamp;
+                    if (cachedRunningAppChanged ||
                             replacementInvalid ||
                             runningIdentityInvalid ||
                             runningCatalogChanged) {
