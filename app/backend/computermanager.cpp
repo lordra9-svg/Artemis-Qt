@@ -1991,9 +1991,16 @@ private:
 
         try {
             // Do not issue the host-wide cancel if the cached running app
-            // changed since the user confirmed quitting it.
+            // changed since the user confirmed quitting it. A caller that
+            // supplied a confirmed running identity (CLI fresh fetch) cannot
+            // trust the cached currentGameId, which the fresh fetch does not
+            // update: the stale 0 or different id must be deferred to the
+            // fresh host read below instead of rejecting the live target.
             bool expectedMatches = false;
             bool needHostIdleCheck = false;
+            bool deferToHostVerification = false;
+            const bool hasConfirmedRunningIdentity =
+                    hasExpectedRunningIdentity && m_ExpectedAppId != 0;
             bool failQuit = false;
             {
                 QWriteLocker lock(&m_Computer->lock);
@@ -2005,6 +2012,10 @@ private:
                 }
                 if (m_Computer->currentGameId == m_ExpectedAppId) {
                     expectedMatches = true;
+                } else if (hasConfirmedRunningIdentity) {
+                    // Confirmed running identity: proceed to the live host
+                    // read and decide from the host result.
+                    deferToHostVerification = true;
                 } else if (m_ExpectedAppId != 0 && m_Computer->currentGameId == 0) {
                     // The app exited itself and a poll recorded idle first.
                     // Verify the host is still idle without sending cancel.
@@ -2013,7 +2024,7 @@ private:
                     failQuit = true;
                 }
             }
-            if (!expectedMatches && !needHostIdleCheck) {
+            if (!expectedMatches && !needHostIdleCheck && !deferToHostVerification) {
                 if (failQuit) {
                     reportFailure(tr("The running application changed before it could be quit. Please try again."));
                 }

@@ -1819,74 +1819,111 @@ bool Session::startConnectionAsync()
     // selections from the shared cached catalog still require a complete
     // backend. Once the backend catalog is complete the selected identity must
     // still match.
+    auto authorizeBackendCatalog = [&](const QVector<NvApp>& backendApps,
+                                       bool appListComplete,
+                                       quint64 catalogGeneration) {
+        if (m_RequireCompleteCatalog && !appListComplete) {
+            emit displayLaunchError(tr("The app list could not be verified before the session could start. Please try again."));
+            return false;
+        }
+        if (!m_RequireCompleteCatalog && !appListComplete &&
+                catalogGeneration != m_DirectFetchCatalogGeneration) {
+            // The shared catalog changed authority/state after the independent
+            // direct fetch selection; refuse rather than launching unrevalidated.
+            emit displayLaunchError(tr("The app list changed before the session could start. Please try again."));
+            return false;
+        }
+        int exactIndex = -1;
+        if (appListComplete) {
+            int idMatches = 0;
+            int idUuidMatches = 0;
+            int exactMatches = 0;
+            for (int i = 0; i < backendApps.size(); i++) {
+                const NvApp& candidate = backendApps.at(i);
+                if (candidate.id != m_App.id) {
+                    continue;
+                }
+                idMatches++;
+                if (candidate.uuid == m_App.uuid) {
+                    idUuidMatches++;
+                    if (candidate.name == m_App.name) {
+                        exactMatches++;
+                        exactIndex = i;
+                    }
+                }
+            }
+            const bool uniquelyAddressable = !m_App.uuid.isEmpty()
+                    ? idUuidMatches == 1
+                    : idMatches == 1;
+            if (exactMatches != 1 || !uniquelyAddressable) {
+                emit displayLaunchError(tr("The selected application changed before the session could start. Please try again."));
+                return false;
+            }
+            if (m_Resume && idMatches != 1) {
+                emit displayLaunchError(tr("The running application could not be identified unambiguously before the session could start. Please try again."));
+                return false;
+            }
+        }
+        if (m_AutomaticDirectLaunch &&
+                (!appListComplete || exactIndex < 0 ||
+                 !backendApps.at(exactIndex).directLaunch)) {
+            emit displayLaunchError(tr("Automatic Direct Launch is no longer authorized for %1. Please try again.").arg(m_App.name));
+            return false;
+        }
+        return true;
+    };
+
     bool appListComplete = true;
     int runningAppId = 0;
     quint64 catalogGeneration = 0;
     const QVector<NvApp> backendApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId,
                                                                   &catalogGeneration);
-    if (m_RequireCompleteCatalog && !appListComplete) {
-        emit displayLaunchError(tr("The app list could not be verified before the session could start. Please try again."));
-        return false;
-    }
-    if (!m_RequireCompleteCatalog && !appListComplete &&
-            catalogGeneration != m_DirectFetchCatalogGeneration) {
-        // The shared catalog changed authority/state after the independent
-        // direct fetch selection; refuse rather than launching unrevalidated.
-        emit displayLaunchError(tr("The app list changed before the session could start. Please try again."));
-        return false;
-    }
-    int exactIndex = -1;
-    if (appListComplete) {
-        int idMatches = 0;
-        int idUuidMatches = 0;
-        int exactMatches = 0;
-        for (int i = 0; i < backendApps.size(); i++) {
-            const NvApp& candidate = backendApps.at(i);
-            if (candidate.id != m_App.id) {
-                continue;
-            }
-            idMatches++;
-            if (candidate.uuid == m_App.uuid) {
-                idUuidMatches++;
-                if (candidate.name == m_App.name) {
-                    exactMatches++;
-                    exactIndex = i;
-                }
-            }
-        }
-        const bool uniquelyAddressable = !m_App.uuid.isEmpty()
-                ? idUuidMatches == 1
-                : idMatches == 1;
-        if (exactMatches != 1 || !uniquelyAddressable) {
-            emit displayLaunchError(tr("The selected application changed before the session could start. Please try again."));
-            return false;
-        }
-        if (m_Resume && idMatches != 1) {
-            emit displayLaunchError(tr("The running application could not be identified unambiguously before the session could start. Please try again."));
-            return false;
-        }
-    }
-    if (m_AutomaticDirectLaunch &&
-            (!appListComplete || exactIndex < 0 ||
-             !backendApps.at(exactIndex).directLaunch)) {
-        emit displayLaunchError(tr("Automatic Direct Launch is no longer authorized for %1. Please try again.").arg(m_App.name));
+    if (!authorizeBackendCatalog(backendApps, appListComplete, catalogGeneration)) {
         return false;
     }
     // Cached running state can be stale once polling stops, and Apollo's
     // /resume handler ignores the requested app ID. Freshly verify the host
     // running app id before choosing the launch/resume verb so a stale cached
     // comparison cannot authorize resuming the wrong application.
-    try {
-        NvHTTP http(m_Computer);
-        runningAppId = http.getVerifiedRunningApp();
-    } catch (const GfeHttpResponseException& e) {
-        emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
+    // A confirmed switch must not lose its replacement to a transient read
+    // failure, so retry the read a bounded number of times before aborting.
+    bool runningStateVerified = false;
+    QString runningStateError;
+    const int kRunningStateReadAttempts = 3;
+    for (int attempt = 0; attempt < kRunningStateReadAttempts; attempt++) {
+        try {
+            NvHTTP http(m_Computer);
+            runningAppId = http.getVerifiedRunningApp();
+            runningStateVerified = true;
+            break;
+        } catch (const GfeHttpResponseException& e) {
+            runningStateError = tr("Host returned error: %1").arg(e.toQString());
+        } catch (const QtNetworkReplyException& e) {
+            runningStateError = e.toQString();
+        } catch (const std::exception& e) {
+            runningStateError = QString::fromUtf8(e.what());
+        }
+        if (attempt + 1 < kRunningStateReadAttempts) {
+            qWarning() << "Transient failure verifying running app before launch - retrying";
+            QThread::msleep(250);
+        }
+    }
+    if (!runningStateVerified) {
+        emit displayLaunchError(runningStateError);
         return false;
-    } catch (const QtNetworkReplyException& e) {
-        emit displayLaunchError(e.toQString());
-        return false;
-    } catch (const std::exception& e) {
-        emit displayLaunchError(QString::fromUtf8(e.what()));
+    }
+
+    // ComputerManager may have withdrawn or replaced catalog authority while
+    // the host read was in flight. Revalidate the catalog against a fresh
+    // snapshot before dispatching the launch/resume verb. The freshly read
+    // runningAppId above (not the cached snapshot id) remains the
+    // expected-running check below.
+    int runningAppIdSnapshot = 0;
+    appListComplete = false;
+    catalogGeneration = 0;
+    const QVector<NvApp> revalidatedApps = m_Computer->snapshotAppList(
+                &appListComplete, &runningAppIdSnapshot, &catalogGeneration);
+    if (!authorizeBackendCatalog(revalidatedApps, appListComplete, catalogGeneration)) {
         return false;
     }
 
