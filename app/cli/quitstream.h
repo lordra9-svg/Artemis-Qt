@@ -31,7 +31,7 @@ signals:
 private slots:
     void onComputerFound(NvComputer *computer);
     void onComputerSeekTimeout();
-    void onQuitAppCompleted(QVariant error);
+    void onQuitAppCompleted(int requestId, QVariant error);
 
 private:
     QScopedPointer<LauncherPrivate> m_DPtr;

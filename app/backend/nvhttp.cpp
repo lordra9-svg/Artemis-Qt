@@ -17,6 +17,9 @@
 #include <QNetworkProxy>
 #include <QSysInfo>
 #include <QRandomGenerator>
+#include <QSet>
+
+#include <stdexcept>
 
 #define FAST_FAIL_TIMEOUT_MS 2000
 #define REQUEST_TIMEOUT_MS 5000
@@ -43,7 +46,8 @@ NvHTTP::NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert
 NvHTTP::NvHTTP(NvComputer* computer) :
     NvHTTP(computer->activeAddress, computer->activeHttpsPort, computer->serverCert)
 {
-
+    m_ExpectedServerUuid = computer->uuid;
+    m_Computer = computer;
 }
 
 void NvHTTP::setServerCert(QSslCertificate serverCert)
@@ -103,7 +107,12 @@ NvHTTP::parseQuad(QString quad)
     ret.reserve(parts.length());
     for (int i = 0; i < parts.length(); i++)
     {
-        ret.append(parts.at(i).toInt());
+        bool ok = false;
+        const int value = parts.at(i).toInt(&ok);
+        if (!ok) {
+            return QVector<int>();
+        }
+        ret.append(value);
     }
 
     return ret;
@@ -116,14 +125,35 @@ NvHTTP::getCurrentGame(QString serverInfo)
     // has the semantics that its name would indicate. To contain the effects of this change as much
     // as possible, we'll force the current game to zero if the server isn't in a streaming session.
     QString serverState = getXmlString(serverInfo, "state");
-    if (serverState != nullptr && serverState.endsWith("_SERVER_BUSY"))
+    if (serverState.isNull() || serverState.trimmed().isEmpty())
     {
-        return getXmlString(serverInfo, "currentgame").toInt();
+        qWarning() << "Missing state field in server info";
+        throw std::runtime_error("Missing state field in server info");
     }
-    else
+
+    serverState = serverState.trimmed();
+    if (serverState.endsWith("_SERVER_BUSY"))
+    {
+        bool ok = false;
+        const int currentGameId = getXmlString(serverInfo, "currentgame").trimmed().toInt(&ok);
+        if (!ok || currentGameId == 0)
+        {
+            qWarning() << "Invalid currentgame field in busy server info:" << currentGameId;
+            throw std::runtime_error("Invalid currentgame field in server info");
+        }
+        return currentGameId;
+    }
+
+    if (serverState == QString("MJOLNIR") ||
+            serverState.endsWith("_SERVER_IDLE") ||
+            serverState.endsWith("_SERVER_FREE") ||
+            serverState.endsWith("_SERVER_AVAILABLE"))
     {
         return 0;
     }
+
+    qWarning() << "Unrecognized state field in server info:" << serverState;
+    throw std::runtime_error("Unrecognized state field in server info");
 }
 
 QString
@@ -288,8 +318,14 @@ NvHTTP::startApp(QString verb,
 }
 
 void
-NvHTTP::quitApp()
+NvHTTP::quitApp(quint64* verifiedRunningStateGeneration,
+                quint64* verifiedIdleTimestamp)
 {
+    if ((verifiedRunningStateGeneration != nullptr || verifiedIdleTimestamp != nullptr) &&
+            m_Computer == nullptr) {
+        throw std::runtime_error("Missing computer for quit verification boundary");
+    }
+
     QString response =
             openConnectionToString(m_BaseUrlHttps,
                                    "cancel",
@@ -302,44 +338,199 @@ NvHTTP::quitApp()
     verifyResponseStatus(response);
 
     // Newer GFE versions will just return success even if quitting fails
-    // if we're not the original requester.
-    if (getCurrentGame(getServerInfo(NvHTTP::NVLL_ERROR)) != 0) {
+    // if we're not the original requester. Validate the full server-info
+    // document and host UUID just like the poller before accepting idle.
+    bool hostIdle = false;
+    try {
+        hostIdle = isHostIdle(verifiedRunningStateGeneration, verifiedIdleTimestamp);
+    } catch (const std::exception& e) {
+        // The host-wide cancel was already sent, but we cannot confirm the
+        // resulting state. Distinguish this unconfirmed stop from a confirmed
+        // refusal where the host is still running another app.
+        const QString detail = QString::fromUtf8(e.what());
+        throw std::runtime_error(tr("The quit request was sent but the host idle state could not be verified: %1. Please check the host PC and try again.")
+                                 .arg(detail).toStdString());
+    }
+    if (!hostIdle) {
         // Generate a synthetic GfeResponseException letting the caller know
         // that they can't kill someone else's stream.
         throw GfeHttpResponseException(599, "");
     }
 }
 
-QVector<NvDisplayMode>
-NvHTTP::getDisplayModeList(QString serverInfo)
+int
+NvHTTP::getVerifiedRunningApp(quint64* verifiedRunningStateGeneration,
+                             quint64* verifiedObservationTimestamp)
 {
+    if ((verifiedRunningStateGeneration != nullptr || verifiedObservationTimestamp != nullptr) &&
+            m_Computer == nullptr) {
+        throw std::runtime_error("Missing computer for quit verification boundary");
+    }
+
+    // Capture the observation boundary before issuing the request so a newer
+    // poll observation received while this response is in flight is treated
+    // as newer than this verified result.
+    quint64 observationGeneration = 0;
+    if (verifiedRunningStateGeneration != nullptr) {
+        QReadLocker lock(&m_Computer->lock);
+        observationGeneration = m_Computer->runningStateGeneration;
+    }
+    const quint64 observationTimestamp = NvComputer::monotonicTimestamp();
+
+    // Validate the full server-info document and host UUID just like the
+    // poller before returning the running app state and observation boundary.
+    const QString serverInfo = getServerInfo(NvHTTP::NVLL_ERROR);
+    const QString serverUuid = NvComputer::validateServerInfoDocument(serverInfo);
+    if (m_ExpectedServerUuid.isEmpty() || serverUuid != m_ExpectedServerUuid) {
+        qWarning() << "Running app verification failed: host UUID mismatch";
+        throw std::runtime_error("Server info host UUID mismatch");
+    }
+    const int runningAppId = getCurrentGame(serverInfo);
+    if (verifiedObservationTimestamp != nullptr) {
+        *verifiedObservationTimestamp = observationTimestamp;
+    }
+    if (verifiedRunningStateGeneration != nullptr) {
+        *verifiedRunningStateGeneration = observationGeneration;
+    }
+    return runningAppId;
+}
+
+bool
+NvHTTP::isRunningApp(int appId)
+{
+    if (appId == 0) {
+        return false;
+    }
+    return getVerifiedRunningApp() == appId;
+}
+
+bool
+NvHTTP::isHostIdle(quint64* verifiedRunningStateGeneration,
+                   quint64* verifiedIdleTimestamp)
+{
+    return getVerifiedRunningApp(verifiedRunningStateGeneration,
+                                 verifiedIdleTimestamp) == 0;
+}
+
+QVector<NvDisplayMode>
+NvHTTP::getDisplayModeList(QString serverInfo, bool* complete)
+{
+    if (complete != nullptr) {
+        *complete = true;
+    }
     QXmlStreamReader xmlReader(serverInfo);
     QVector<NvDisplayMode> modes;
+    QSet<QString> seenModeFields;
+    int depth = 0;
+    int currentModeDepth = -1;
+    QString fieldName;
+    QString fieldText;
+    int fieldDepth = -1;
+    bool recordValid = true;
+    auto isModeField = [](const QString& field) {
+        return field == QString("Width") ||
+               field == QString("Height") ||
+               field == QString("RefreshRate");
+    };
+    auto isValidMode = [](const NvDisplayMode& mode) {
+        return mode.width > 0 && mode.height > 0 && mode.refreshRate >= 0;
+    };
 
     while (!xmlReader.atEnd()) {
-        while (xmlReader.readNextStartElement()) {
-            auto name = xmlReader.name();
-            if (name == QString("DisplayMode")) {
+        const auto token = xmlReader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            if (fieldDepth >= 0) {
+                qWarning() << "Unexpected nested markup in display mode XML";
+                throw std::runtime_error("Invalid display mode XML");
+            }
+            ++depth;
+            const QString elementName = xmlReader.name().toString();
+            if (elementName == QString("DisplayMode")) {
+                if (currentModeDepth >= 0) {
+                    qWarning() << "Invalid display mode XML";
+                    throw std::runtime_error("Invalid display mode XML");
+                }
                 modes.append(NvDisplayMode());
+                currentModeDepth = depth;
+                recordValid = true;
+                seenModeFields.clear();
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("Width")) {
-                modes.last().width = xmlReader.readElementText().toInt();
-            }
-            else if (name == QString("Height")) {
-                modes.last().height = xmlReader.readElementText().toInt();
-            }
-            else if (name == QString("RefreshRate")) {
-                modes.last().refreshRate = xmlReader.readElementText().toInt();
+            else if (isModeField(elementName)) {
+                if (currentModeDepth < 0 || depth != currentModeDepth + 1) {
+                    qWarning() << "Unexpected display mode field depth in XML:" << elementName;
+                    throw std::runtime_error("Invalid display mode XML");
+                }
+                if (seenModeFields.contains(elementName)) {
+                    qWarning() << "Duplicate display mode field in XML:" << elementName;
+                    throw std::runtime_error("Invalid display mode XML");
+                }
+                seenModeFields.insert(elementName);
+                fieldName = elementName;
+                fieldText.clear();
+                fieldDepth = depth;
             }
         }
+        else if (token == QXmlStreamReader::EndElement) {
+            if (fieldDepth == depth && !fieldName.isEmpty()) {
+                if (currentModeDepth >= 0 && depth == currentModeDepth + 1 && !modes.isEmpty()) {
+                    bool ok = false;
+                    const int value = fieldText.toInt(&ok);
+                    if (!ok) {
+                        // Malformed field values invalidate only this record;
+                        // keep consuming its fields and drop it at the end.
+                        qWarning() << "Invalid display mode field value in XML:"
+                                   << fieldName << fieldText;
+                        recordValid = false;
+                    }
+                    else if (fieldName == QString("Width")) {
+                        modes.last().width = value;
+                    }
+                    else if (fieldName == QString("Height")) {
+                        modes.last().height = value;
+                    }
+                    else if (fieldName == QString("RefreshRate")) {
+                        modes.last().refreshRate = value;
+                    }
+                }
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
+            }
+            if (currentModeDepth == depth) {
+                if (!modes.isEmpty() && (!recordValid || !isValidMode(modes.last()))) {
+                    qWarning() << "Skipping invalid or incomplete display mode in XML";
+                    modes.removeLast();
+                    if (complete != nullptr) {
+                        *complete = false;
+                    }
+                }
+                currentModeDepth = -1;
+                recordValid = true;
+            }
+            --depth;
+        }
+        else if (xmlReader.isCharacters() && fieldDepth >= 0 && depth == fieldDepth) {
+            fieldText += xmlReader.text();
+        }
+    }
+
+    if (currentModeDepth >= 0 || xmlReader.hasError()) {
+        qWarning() << "Malformed or truncated display mode XML";
+        throw std::runtime_error("Invalid display mode XML");
     }
 
     return modes;
 }
 
 QVector<NvApp>
-NvHTTP::getAppList()
+NvHTTP::getAppList(bool* complete)
 {
+    if (complete != nullptr) {
+        *complete = true;
+    }
     QString appxml = openConnectionToString(m_BaseUrlHttps,
                                             "applist",
                                             nullptr,
@@ -349,33 +540,112 @@ NvHTTP::getAppList()
 
     QXmlStreamReader xmlReader(appxml);
     QVector<NvApp> apps;
+    QSet<QString> seenAppFields;
+    int depth = 0;
+    int currentAppDepth = -1;
+    QString fieldName;
+    QString fieldText;
+    int fieldDepth = -1;
+    bool recordValid = true;
+    auto isAppField = [](const QString& field) {
+        return field == QString("AppTitle") ||
+               field == QString("ID") ||
+               field == QString("UUID") ||
+               field == QString("IsHdrSupported") ||
+               field == QString("IsAppCollectorGame");
+    };
     while (!xmlReader.atEnd()) {
-        while (xmlReader.readNextStartElement()) {
-            auto name = xmlReader.name();
-            if (name == QString("App")) {
-                // We must have a valid app before advancing to the next one
-                if (!apps.isEmpty() && !apps.last().isInitialized()) {
+        const auto token = xmlReader.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            if (fieldDepth >= 0) {
+                qWarning() << "Unexpected nested markup in applist XML";
+                throw std::runtime_error("Invalid applist XML");
+            }
+            ++depth;
+            const QString elementName = xmlReader.name().toString();
+            if (elementName == QString("App")) {
+                if (currentAppDepth >= 0) {
                     qWarning() << "Invalid applist XML";
                     throw std::runtime_error("Invalid applist XML");
                 }
                 apps.append(NvApp());
+                currentAppDepth = depth;
+                recordValid = true;
+                seenAppFields.clear();
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
             }
-            else if (name == QString("AppTitle")) {
-                apps.last().name = xmlReader.readElementText();
-            }
-            else if (name == QString("ID")) {
-                apps.last().id = xmlReader.readElementText().toInt();
-            }
-            else if (name == QString("UUID")) {
-                apps.last().uuid = xmlReader.readElementText();
-            }
-            else if (name == QString("IsHdrSupported")) {
-                apps.last().hdrSupported = xmlReader.readElementText() == "1";
-            }
-            else if (name == QString("IsAppCollectorGame")) {
-                apps.last().isAppCollectorGame = xmlReader.readElementText() == "1";
+            else if (isAppField(elementName)) {
+                if (currentAppDepth < 0 || depth != currentAppDepth + 1) {
+                    qWarning() << "Unexpected app field depth in applist XML:" << elementName;
+                    throw std::runtime_error("Invalid applist XML");
+                }
+                if (seenAppFields.contains(elementName)) {
+                    qWarning() << "Duplicate app field in applist XML:" << elementName;
+                    throw std::runtime_error("Invalid applist XML");
+                }
+                seenAppFields.insert(elementName);
+                fieldName = elementName;
+                fieldText.clear();
+                fieldDepth = depth;
             }
         }
+        else if (token == QXmlStreamReader::EndElement) {
+            if (fieldDepth == depth && !fieldName.isEmpty()) {
+                if (currentAppDepth >= 0 && depth == currentAppDepth + 1 && !apps.isEmpty()) {
+                    if (fieldName == QString("AppTitle")) {
+                        apps.last().name = fieldText;
+                    }
+                    else if (fieldName == QString("ID")) {
+                        apps.last().id = fieldText.toInt();
+                    }
+                    else if (fieldName == QString("UUID")) {
+                        apps.last().uuid = fieldText;
+                    }
+                    else if (fieldName == QString("IsHdrSupported") ||
+                             fieldName == QString("IsAppCollectorGame")) {
+                        const QString flagValue = fieldText.trimmed();
+                        if (flagValue != QString("0") && flagValue != QString("1")) {
+                            // Invalid flag invalidates only this app record;
+                            // keep consuming the record and drop it at the end.
+                            qWarning() << "Invalid applist flag value in XML:"
+                                       << fieldName << flagValue;
+                            recordValid = false;
+                        }
+                        else if (fieldName == QString("IsHdrSupported")) {
+                            apps.last().hdrSupported = flagValue == QString("1");
+                        }
+                        else {
+                            apps.last().isAppCollectorGame = flagValue == QString("1");
+                        }
+                    }
+                }
+                fieldName.clear();
+                fieldText.clear();
+                fieldDepth = -1;
+            }
+            if (currentAppDepth == depth) {
+                if (!apps.isEmpty() && (!recordValid || !apps.last().isInitialized())) {
+                    qWarning() << "Skipping invalid or incomplete app in applist XML";
+                    apps.removeLast();
+                    if (complete != nullptr) {
+                        *complete = false;
+                    }
+                }
+                currentAppDepth = -1;
+                recordValid = true;
+            }
+            --depth;
+        }
+        else if (xmlReader.isCharacters() && fieldDepth >= 0 && depth == fieldDepth) {
+            fieldText += xmlReader.text();
+        }
+    }
+
+    if (currentAppDepth >= 0 || xmlReader.hasError()) {
+        qWarning() << "Malformed or truncated applist XML";
+        throw std::runtime_error("Invalid applist XML");
     }
 
     return apps;

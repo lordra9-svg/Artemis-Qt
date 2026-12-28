@@ -31,6 +31,9 @@ on:
 env:
   QT_VERSION: '6.8.3'
 
+permissions:
+  contents: read
+
 jobs:
   setup-version:
     name: Setup Version
@@ -48,16 +51,19 @@ jobs:
       
       - name: Check for meaningful changes
         id: check-changes
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           # Always build on main/master branch (releases)
-          if [[ "${{ github.ref_name }}" == "main" || "${{ github.ref_name }}" == "master" ]]; then
+          if [[ "$BRANCH_NAME" == "main" || "$BRANCH_NAME" == "master" ]]; then
             echo "should_build=true" >> $GITHUB_OUTPUT
             echo "Always building on main/master branch for release"
             exit 0
           fi
           
           # Skip builds if commit message contains [skip ci] or [ci skip]
-          if echo "${{ github.event.head_commit.message }}" | grep -E "\[(skip ci|ci skip)\]" > /dev/null; then
+          if printf '%s\n' "$COMMIT_MESSAGE" | grep -E "\[(skip ci|ci skip)\]" > /dev/null; then
             echo "should_build=false" >> $GITHUB_OUTPUT
             echo "Build skipped due to [skip ci] in commit message"
             exit 0
@@ -115,12 +121,13 @@ jobs:
       
       - name: Generate semantic version
         id: version
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
         run: |
           # Base version from app/version.txt
           BASE_VERSION=$(cat app/version.txt | tr -d '\n\r')
           
-          # Get branch info
-          BRANCH_NAME="${{ github.ref_name }}"
+          # Get branch info (BRANCH_NAME is provided via the step environment)
           BRANCH_SANITIZED=$(echo "$BRANCH_NAME" | sed 's/[^a-zA-Z0-9._-]/-/g')
           
           # Get commit info
@@ -221,16 +228,19 @@ jobs:
       
       - name: Check for meaningful changes
         id: check-changes
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           # Always build on main/master branch (releases)
-          if [[ "${{ github.ref_name }}" == "main" || "${{ github.ref_name }}" == "master" ]]; then
+          if [[ "$BRANCH_NAME" == "main" || "$BRANCH_NAME" == "master" ]]; then
             echo "should_build=true" >> $GITHUB_OUTPUT
             echo "Always building on main/master branch for release"
             exit 0
           fi
           
           # Skip builds if commit message contains [skip ci] or [ci skip]
-          if echo "${{ github.event.head_commit.message }}" | grep -E "\[(skip ci|ci skip)\]" > /dev/null; then
+          if printf '%s\n' "$COMMIT_MESSAGE" | grep -E "\[(skip ci|ci skip)\]" > /dev/null; then
             echo "should_build=false" >> $GITHUB_OUTPUT
             echo "Build skipped due to [skip ci] in commit message"
             exit 0
@@ -288,12 +298,13 @@ jobs:
       
       - name: Generate semantic version
         id: version
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
         run: |
           # Base version from app/version.txt
           BASE_VERSION=$(cat app/version.txt | tr -d '\n\r')
           
-          # Get branch info
-          BRANCH_NAME="${{ github.ref_name }}"
+          # Get branch info (BRANCH_NAME is provided via the step environment)
           BRANCH_SANITIZED=$(echo "$BRANCH_NAME" | sed 's/[^a-zA-Z0-9._-]/-/g')
           
           # Get commit info
@@ -1142,6 +1153,7 @@ jobs:
     - name: Package Linux Development Build
       env:
         VERSION: ${{ needs.setup-version.outputs.version }}
+        BRANCH_NAME: ${{ github.ref_name }}
       run: |
         # Create info file with semantic versioning
         cat > linux-package/build_info.txt << EOF
@@ -1149,7 +1161,7 @@ jobs:
         Version: $VERSION
         Numeric Version: ${{ needs.setup-version.outputs.numeric_version }}
         Is Prerelease: ${{ needs.setup-version.outputs.is_prerelease }}
-        Branch: ${{ github.ref_name }}
+        Branch: $BRANCH_NAME
         Commit: ${{ github.sha }}
         Built: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
         
@@ -1785,6 +1797,7 @@ jobs:
     - name: Create installation package
       env:
         SEMANTIC_VERSION: ${{ needs.setup-version.outputs.version }}
+        BRANCH_NAME: ${{ github.ref_name }}
       run: |
         mkdir -p artemis-package
         cp app/artemis artemis-package/
@@ -1826,7 +1839,7 @@ jobs:
         Built: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
         Architecture: ARM64 (native build)
         Commit: ${{ github.sha }}
-        Branch: ${{ github.ref_name }}
+        Branch: $BRANCH_NAME
         
         Quick Start:
         1. Extract this archive
@@ -1851,6 +1864,8 @@ jobs:
     name: Create Development Release
     needs: [setup-version, build-windows-x64-portable, build-windows-arm64-portable, build-windows-universal-installer, build-macos-dev, build-linux-dev, build-flatpak-dev, build-raspberry-pi-dev]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     if: (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && needs.setup-version.outputs.should_build == 'true'  # Create releases for develop/main branches when builds ran
     
     steps:

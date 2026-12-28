@@ -3,12 +3,17 @@
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
 #include "backend/quickmenumanager.h"
+#include "backend/computermanager.h"
 #include "backend/servercommandmanager.h"
 #include "backend/clipboardmanager.h"
 
 #include <Limelight.h>
 #include "SDL_compat.h"
 #include "utils.h"
+
+#include <QReadWriteLock>
+#include <QThread>
+#include <exception>
 
 #ifdef HAVE_FFMPEG
 #include "video/ffmpeg.h"
@@ -597,11 +602,18 @@ bool Session::populateDecoderProperties(SDL_Window* window)
     return true;
 }
 
-Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences)
+Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences,
+                 bool resume, bool requireCompleteCatalog,
+                 quint64 directFetchCatalogGeneration,
+                 bool automaticDirectLaunch)
     : m_Preferences(preferences ? preferences : StreamingPreferences::get()),
       m_IsFullScreen(m_Preferences->windowMode != StreamingPreferences::WM_WINDOWED || !WMUtils::isRunningDesktopEnvironment()),
       m_Computer(computer),
       m_App(app),
+      m_Resume(resume),
+      m_RequireCompleteCatalog(requireCompleteCatalog),
+      m_DirectFetchCatalogGeneration(directFetchCatalogGeneration),
+      m_AutomaticDirectLaunch(automaticDirectLaunch),
       m_Window(nullptr),
       m_VideoDecoder(nullptr),
       m_DecoderLock(0),
@@ -1369,12 +1381,15 @@ private:
                 (m_Session->m_Preferences->quitAppAfter ||
                  m_Session->m_ShouldExitAfterQuit);
 
-        // Notify the UI
-        if (shouldQuit) {
-            emit m_Session->quitStarting();
+        // Notify the UI only when no quit verification is needed yet.
+        if (!shouldQuit) {
+            emit m_Session->sessionFinished(m_Session->m_PortTestResults);
         }
         else {
-            emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+            // Restore user-visible progress before the blocking connection
+            // teardown and potentially slow host verification request, without
+            // switching away from StreamSegue.
+            emit m_Session->quitVerificationStarting();
         }
 
         // The video decoder must already be destroyed, since it could
@@ -1385,16 +1400,126 @@ private:
         // Finish cleanup of the connection state
         LiStopConnection();
 
-        // Perform a best-effort app quit
+        // Perform a best-effort app quit, but only if the host still owns
+        // this session's launched app. Same-ID successors cannot be
+        // distinguished because server-info only exposes currentgame.
         if (shouldQuit) {
             NvHTTP http(m_Session->m_Computer);
 
-            // Logging is already done inside NvHTTP
-            try {
-                http.quitApp();
-            } catch (const GfeHttpResponseException&) {
-            } catch (const QtNetworkReplyException&) {
+            bool hostOwnsLaunchedApp = false;
+            bool quitVerificationFailed = false;
+            QString quitWarning;
+            quint64 verifiedRunningStateGeneration = 0;
+            quint64 verifiedObservationTimestamp = 0;
+            const int kVerificationAttempts = 3;
+            for (int attempt = 0; attempt < kVerificationAttempts; attempt++) {
+                try {
+                    verifiedRunningStateGeneration = 0;
+                    verifiedObservationTimestamp = 0;
+                    const int hostRunningAppId =
+                            http.getVerifiedRunningApp(&verifiedRunningStateGeneration,
+                                                       &verifiedObservationTimestamp);
+                    if (hostRunningAppId == 0) {
+                        qInfo() << "Host is already idle after session ended for" << m_Session->m_App.name;
+                    } else if (hostRunningAppId != m_Session->m_App.id) {
+                        quitVerificationFailed = true;
+                        quitWarning = Session::tr("The host PC is now running a different application. %1 was not quit; please check the host PC.")
+                                .arg(m_Session->m_App.name);
+                        qWarning() << "Skipping quit for" << m_Session->m_App.name
+                                   << "because the host is running app" << hostRunningAppId;
+                    } else {
+                        hostOwnsLaunchedApp = true;
+                    }
+                    break;
+                } catch (const std::exception& e) {
+                    if (attempt + 1 < kVerificationAttempts) {
+                        qWarning() << "Transient failure verifying quit target for"
+                                   << m_Session->m_App.name << ":" << e.what()
+                                   << "- retrying";
+                        QThread::msleep(250);
+                        continue;
+                    }
+                    quitVerificationFailed = true;
+                    quitWarning = Session::tr("Could not verify that %1 was stopped on the host PC: %2. Please check the host PC.")
+                            .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
+                    qWarning() << "Skipping quit for" << m_Session->m_App.name
+                               << "because the running app could not be verified:" << e.what();
+                    break;
+                }
             }
+
+            if (quitVerificationFailed) {
+                // Keep StreamSegue active so the existing error dialog can
+                // surface the warning before any automatic quit/exit. Do not
+                // emit quitStarting or quit immediately on an unconfirmed stop.
+                emit m_Session->displayLaunchError(quitWarning);
+                emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+                return;
+            }
+
+            // Logging is already done inside NvHTTP. Try the quit request
+            // before switching the UI to QuitSegue so any post-cancel
+            // verification failure can still surface its warning dialog.
+            if (hostOwnsLaunchedApp) {
+                bool quitRequestFailed = false;
+                QString quitRequestWarning;
+                bool cachedRunningAppChanged = false;
+                {
+                    QReadLocker lock(&m_Session->m_Computer->lock);
+                    const int cachedRunningAppId = m_Session->m_Computer->currentGameId;
+                    // Ignore a conflicting cached app ID whose observation
+                    // predates the verified host read; only a newer cached
+                    // observation represents a genuine app switch.
+                    const bool cachedObservationIsNewer =
+                            m_Session->m_Computer->runningStateObservationTimestamp >
+                            verifiedObservationTimestamp;
+                    if (cachedRunningAppId != 0 && cachedRunningAppId != m_Session->m_App.id &&
+                            cachedObservationIsNewer) {
+                        cachedRunningAppChanged = true;
+                        quitRequestFailed = true;
+                        quitRequestWarning = Session::tr("The host PC is now running a different application. %1 was not quit; please check the host PC.")
+                                .arg(m_Session->m_App.name);
+                        qWarning() << "Skipping quit for" << m_Session->m_App.name
+                                   << "because the cached running app changed to" << cachedRunningAppId;
+                    }
+                }
+                // Residual remote race: the host can still change apps between
+                // this cached check and the host-wide cancel below.
+                if (!cachedRunningAppChanged) {
+                    try {
+                        http.quitApp();
+                    } catch (const GfeHttpResponseException& e) {
+                        quitRequestFailed = true;
+                        if (e.getStatusCode() == 599) {
+                            quitRequestWarning = Session::tr("The host is still running an application and did not confirm that %1 was stopped. Please check the host PC and try again.")
+                                    .arg(m_Session->m_App.name);
+                        }
+                        else {
+                            quitRequestWarning = Session::tr("Quit request for %1 failed: %2. Please check the host PC.")
+                                    .arg(m_Session->m_App.name, e.toQString());
+                        }
+                        qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
+                    } catch (const QtNetworkReplyException& e) {
+                        quitRequestFailed = true;
+                        quitRequestWarning = Session::tr("Quit request for %1 failed: %2. Please check the host PC.")
+                                .arg(m_Session->m_App.name, e.toQString());
+                        qWarning() << "Quit request failed for" << m_Session->m_App.name << ":" << e.toQString();
+                    } catch (const std::exception& e) {
+                        quitRequestFailed = true;
+                        quitRequestWarning = Session::tr("Quit request for %1 could not be verified after sending: %2. Please check the host PC and try again.")
+                                .arg(m_Session->m_App.name, QString::fromUtf8(e.what()));
+                        qWarning() << "Quit request could not be verified for" << m_Session->m_App.name << ":" << e.what();
+                    }
+                }
+
+                if (quitRequestFailed) {
+                    emit m_Session->displayLaunchError(quitRequestWarning);
+                    emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+                    return;
+                }
+            }
+
+            emit m_Session->quitStarting();
 
             // Exit the entire program if requested
             if (m_Session->m_ShouldExitAfterQuit) {
@@ -1697,10 +1822,129 @@ bool Session::startConnectionAsync()
     // have time to read any messages present on the segue
     SDL_Delay(1500);
 
-    // The UI should have ensured the old game was already quit
-    // if we decide to stream a different game.
-    Q_ASSERT(m_Computer->currentGameId == 0 ||
-             m_Computer->currentGameId == m_App.id);
+    // The caller authorized an explicit launch or resume decision. The host
+    // running state is freshly verified below before choosing the launch/resume
+    // verb, and a mismatched verb is refused.
+    // GUI/ComputerModel sessions also require an authoritative catalog even
+    // after a switch flow stopped the old app; that authority refusal is
+    // intentional. CLI sessions launched from an independently fetched catalog
+    // may skip the incomplete-backend check (requireCompleteCatalog=false);
+    // selections from the shared cached catalog still require a complete
+    // backend. Once the backend catalog is complete the selected identity must
+    // still match.
+    auto authorizeBackendCatalog = [&](const QVector<NvApp>& backendApps,
+                                       bool appListComplete,
+                                       quint64 catalogGeneration) {
+        if (m_RequireCompleteCatalog && !appListComplete) {
+            emit displayLaunchError(tr("The app list could not be verified before the session could start. Please try again."));
+            return false;
+        }
+        if (!m_RequireCompleteCatalog && !appListComplete &&
+                catalogGeneration != m_DirectFetchCatalogGeneration) {
+            // The shared catalog changed authority/state after the independent
+            // direct fetch selection; refuse rather than launching unrevalidated.
+            emit displayLaunchError(tr("The app list changed before the session could start. Please try again."));
+            return false;
+        }
+        int exactIndex = -1;
+        if (appListComplete) {
+            int idMatches = 0;
+            int idUuidMatches = 0;
+            int exactMatches = 0;
+            for (int i = 0; i < backendApps.size(); i++) {
+                const NvApp& candidate = backendApps.at(i);
+                if (candidate.id != m_App.id) {
+                    continue;
+                }
+                idMatches++;
+                if (candidate.uuid == m_App.uuid) {
+                    idUuidMatches++;
+                    if (candidate.name == m_App.name) {
+                        exactMatches++;
+                        exactIndex = i;
+                    }
+                }
+            }
+            const bool uniquelyAddressable = !m_App.uuid.isEmpty()
+                    ? idUuidMatches == 1
+                    : idMatches == 1;
+            if (exactMatches != 1 || !uniquelyAddressable) {
+                emit displayLaunchError(tr("The selected application changed before the session could start. Please try again."));
+                return false;
+            }
+            if (m_Resume && idMatches != 1) {
+                emit displayLaunchError(tr("The running application could not be identified unambiguously before the session could start. Please try again."));
+                return false;
+            }
+        }
+        if (m_AutomaticDirectLaunch &&
+                (!appListComplete || exactIndex < 0 ||
+                 !backendApps.at(exactIndex).directLaunch)) {
+            emit displayLaunchError(tr("Automatic Direct Launch is no longer authorized for %1. Please try again.").arg(m_App.name));
+            return false;
+        }
+        return true;
+    };
+
+    bool appListComplete = true;
+    int runningAppId = 0;
+    quint64 catalogGeneration = 0;
+    const QVector<NvApp> backendApps = m_Computer->snapshotAppList(&appListComplete, &runningAppId,
+                                                                  &catalogGeneration);
+    if (!authorizeBackendCatalog(backendApps, appListComplete, catalogGeneration)) {
+        return false;
+    }
+    // Cached running state can be stale once polling stops, and Apollo's
+    // /resume handler ignores the requested app ID. Freshly verify the host
+    // running app id before choosing the launch/resume verb so a stale cached
+    // comparison cannot authorize resuming the wrong application.
+    // A confirmed switch must not lose its replacement to a transient read
+    // failure, so retry the read a bounded number of times before aborting.
+    bool runningStateVerified = false;
+    QString runningStateError;
+    const int kRunningStateReadAttempts = 3;
+    for (int attempt = 0; attempt < kRunningStateReadAttempts; attempt++) {
+        try {
+            NvHTTP http(m_Computer);
+            runningAppId = http.getVerifiedRunningApp();
+            runningStateVerified = true;
+            break;
+        } catch (const GfeHttpResponseException& e) {
+            runningStateError = tr("Host returned error: %1").arg(e.toQString());
+        } catch (const QtNetworkReplyException& e) {
+            runningStateError = e.toQString();
+        } catch (const std::exception& e) {
+            runningStateError = QString::fromUtf8(e.what());
+        }
+        if (attempt + 1 < kRunningStateReadAttempts) {
+            qWarning() << "Transient failure verifying running app before launch - retrying";
+            QThread::msleep(250);
+        }
+    }
+    if (!runningStateVerified) {
+        emit displayLaunchError(runningStateError);
+        return false;
+    }
+
+    // ComputerManager may have withdrawn or replaced catalog authority while
+    // the host read was in flight. Revalidate the catalog against a fresh
+    // snapshot before dispatching the launch/resume verb. The freshly read
+    // runningAppId above (not the cached snapshot id) remains the
+    // expected-running check below.
+    int runningAppIdSnapshot = 0;
+    appListComplete = false;
+    catalogGeneration = 0;
+    const QVector<NvApp> revalidatedApps = m_Computer->snapshotAppList(
+                &appListComplete, &runningAppIdSnapshot, &catalogGeneration);
+    if (!authorizeBackendCatalog(revalidatedApps, appListComplete, catalogGeneration)) {
+        return false;
+    }
+
+    const int expectedRunningAppId = m_Resume ? m_App.id : 0;
+    if (runningAppId != expectedRunningAppId) {
+        emit displayLaunchError(tr("The running application changed before the session could start."));
+        return false;
+    }
 
     bool enableGameOptimizations;
     if (m_Computer->isNvidiaServerSoftware) {
@@ -1729,7 +1973,7 @@ bool Session::startConnectionAsync()
 
     try {
         NvHTTP http(m_Computer);
-        http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
+        http.startApp(m_Resume ? "resume" : "launch",
                       m_Computer->isNvidiaServerSoftware,
                       m_App.id, m_App.uuid, &m_StreamConfig,
                       enableGameOptimizations,
@@ -1856,6 +2100,11 @@ void Session::setShouldExitAfterQuit()
     m_ShouldExitAfterQuit = true;
 }
 
+bool Session::shouldExitAfterQuit() const
+{
+    return m_ShouldExitAfterQuit;
+}
+
 class ExecThread : public QThread
 {
 public:
@@ -1876,6 +2125,9 @@ public:
 
 void Session::exec(QWindow* qtWindow)
 {
+    if (ComputerManager::isShuttingDown()) {
+        return;
+    }
     m_QtWindow = qtWindow;
 
     // Use a separate thread for the streaming session on X11 or Wayland

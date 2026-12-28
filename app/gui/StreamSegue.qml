@@ -4,6 +4,7 @@ import QtQuick.Window 2.2
 
 import SdlGamepadKeyNavigation 1.0
 import Session 1.0
+import ComputerManager 1.0
 
 Item {
     property Session session
@@ -12,6 +13,7 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+    property bool finished : false
 
     function stageStarting(stage)
     {
@@ -60,11 +62,26 @@ Item {
         console.warn(text)
     }
 
+    function quitVerificationStarting()
+    {
+        // Restore the window and progress UI after connectionStarted() hid it.
+        window.visible = true
+        spinnerTimer.stop()
+        stageSpinner.visible = true
+        stageSpinner.running = true
+        stageLabel.visible = true
+        stageLabel.text = qsTr("Quitting %1...").arg(appName)
+        hintText.visible = false
+    }
+
     function quitStarting()
     {
-        // Avoid the push transition animation
-        var component = Qt.createComponent("QuitSegue.qml")
-        stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
+        if (quitAfter && StackView.status === StackView.Active) {
+            // Avoid the push transition animation. GUI quitAppAfter keeps
+            // StreamSegue active so sessionFinished can dismiss it directly.
+            var component = Qt.createComponent("QuitSegue.qml")
+            stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
+        }
 
         // Show the Qt window again to show quit segue
         window.visible = true
@@ -72,6 +89,11 @@ Item {
 
     function sessionFinished(portTestResult)
     {
+        if (finished) {
+            return
+        }
+        finished = true
+
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
         }
@@ -79,10 +101,16 @@ Item {
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
 
+        var exitAfterAck = quitAfter || (session !== null && session.shouldExitAfterQuit())
+
         if (quitAfter) {
             if (streamSegueErrorDialog.text) {
+                // Show the Qt window again so the warning dialog is visible
+                // before waiting for acknowledgement and exit.
+                window.visible = true
+
                 // Quit when the error dialog is acknowledged
-                streamSegueErrorDialog.quitAfter = quitAfter
+                streamSegueErrorDialog.quitAfter = true
                 streamSegueErrorDialog.open()
             }
             else {
@@ -90,8 +118,10 @@ Item {
                 Qt.quit()
             }
         } else {
-            // Exit this view
-            stackView.pop()
+            // Exit this view only if it is still the active stack page.
+            if (StackView.status === StackView.Active) {
+                stackView.pop()
+            }
 
             // Show the Qt window again after streaming
             window.visible = true
@@ -101,7 +131,7 @@ Item {
             // focus on the dialog which would impact gamepad
             // users.
             if (streamSegueErrorDialog.text) {
-                streamSegueErrorDialog.quitAfter = quitAfter
+                streamSegueErrorDialog.quitAfter = exitAfterAck
                 streamSegueErrorDialog.open()
             }
         }
@@ -124,6 +154,18 @@ Item {
     }
 
     StackView.onActivated: {
+        if (finished) {
+            // The session completed while this page was covered (for example
+            // by Settings) and the Session was already released. Dismiss the
+            // completed page instead of accessing a null session.
+            if (StackView.status === StackView.Active) {
+                stackView.pop()
+            }
+            return
+        }
+        if (ComputerManager.isApplicationShuttingDown()) {
+            return
+        }
         // Hide the toolbar before we start loading
         toolBar.visible = false
 
@@ -133,6 +175,7 @@ Item {
         session.connectionStarted.connect(connectionStarted)
         session.displayLaunchError.connect(displayLaunchError)
         session.displayLaunchWarning.connect(displayLaunchWarning)
+        session.quitVerificationStarting.connect(quitVerificationStarting)
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
         session.readyForDeletion.connect(sessionReadyForDeletion)
@@ -160,6 +203,9 @@ Item {
         asynchronous: true
 
         onLoaded: {
+            if (ComputerManager.isApplicationShuttingDown()) {
+                return
+            }
             // Set the hint text. We do this here rather than
             // in the hintText control itself to synchronize
             // with Session.exec() which requires no concurrent

@@ -26,6 +26,7 @@ int asn1StringLength(const ASN1_STRING *value)
 }  // namespace
 
 #define REQUEST_TIMEOUT_MS 5000
+#define INTERACTIVE_PAIRING_TIMEOUT_MS 120000
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
     m_Http(computer)
@@ -76,50 +77,78 @@ NvPairingManager::generateRandomBytes(int length)
 QByteArray
 NvPairingManager::encrypt(const QByteArray& plaintext, const QByteArray& key)
 {
-    QByteArray ciphertext(plaintext.size(), 0);
-    EVP_CIPHER_CTX* cipher;
-    int ciphertextLen;
+    if (plaintext.isEmpty() || (plaintext.size() % 16) != 0 || key.size() != 16) {
+        qWarning() << "Refusing invalid AES encryption input";
+        return QByteArray();
+    }
 
-    cipher = EVP_CIPHER_CTX_new();
+    QByteArray ciphertext(plaintext.size() + EVP_MAX_BLOCK_LENGTH, 0);
+    EVP_CIPHER_CTX* cipher = EVP_CIPHER_CTX_new();
     THROW_BAD_ALLOC_IF_NULL(cipher);
 
-    EVP_EncryptInit(cipher, EVP_aes_128_ecb(), reinterpret_cast<const unsigned char*>(key.data()), NULL);
-    EVP_CIPHER_CTX_set_padding(cipher, 0);
-
-    EVP_EncryptUpdate(cipher,
-                      reinterpret_cast<unsigned char*>(ciphertext.data()),
-                      &ciphertextLen,
-                      reinterpret_cast<const unsigned char*>(plaintext.data()),
-                      plaintext.length());
-    Q_ASSERT(ciphertextLen == ciphertext.length());
+    int ciphertextLen = 0;
+    int finalLen = 0;
+    bool ok = EVP_EncryptInit(cipher, EVP_aes_128_ecb(),
+                              reinterpret_cast<const unsigned char*>(key.constData()), NULL) == 1 &&
+              EVP_CIPHER_CTX_set_padding(cipher, 0) == 1 &&
+              EVP_EncryptUpdate(cipher,
+                                reinterpret_cast<unsigned char*>(ciphertext.data()),
+                                &ciphertextLen,
+                                reinterpret_cast<const unsigned char*>(plaintext.constData()),
+                                plaintext.length()) == 1 &&
+              EVP_EncryptFinal_ex(cipher,
+                                  reinterpret_cast<unsigned char*>(ciphertext.data()) + ciphertextLen,
+                                  &finalLen) == 1 &&
+              ciphertextLen >= 0 && finalLen >= 0 &&
+              ciphertextLen + finalLen == plaintext.size();
 
     EVP_CIPHER_CTX_free(cipher);
 
+    if (!ok) {
+        qWarning() << "Failed to encrypt pairing data";
+        return QByteArray();
+    }
+
+    ciphertext.resize(ciphertextLen + finalLen);
     return ciphertext;
 }
 
 QByteArray
 NvPairingManager::decrypt(const QByteArray& ciphertext, const QByteArray& key)
 {
-    QByteArray plaintext(ciphertext.size(), 0);
-    EVP_CIPHER_CTX* cipher;
-    int plaintextLen;
+    if (ciphertext.isEmpty() || (ciphertext.size() % 16) != 0 || key.size() != 16) {
+        qWarning() << "Refusing invalid AES decryption input";
+        return QByteArray();
+    }
 
-    cipher = EVP_CIPHER_CTX_new();
+    QByteArray plaintext(ciphertext.size() + EVP_MAX_BLOCK_LENGTH, 0);
+    EVP_CIPHER_CTX* cipher = EVP_CIPHER_CTX_new();
     THROW_BAD_ALLOC_IF_NULL(cipher);
 
-    EVP_DecryptInit(cipher, EVP_aes_128_ecb(), reinterpret_cast<const unsigned char*>(key.data()), NULL);
-    EVP_CIPHER_CTX_set_padding(cipher, 0);
-
-    EVP_DecryptUpdate(cipher,
-                      reinterpret_cast<unsigned char*>(plaintext.data()),
-                      &plaintextLen,
-                      reinterpret_cast<const unsigned char*>(ciphertext.data()),
-                      ciphertext.length());
-    Q_ASSERT(plaintextLen == plaintext.length());
+    int plaintextLen = 0;
+    int finalLen = 0;
+    bool ok = EVP_DecryptInit(cipher, EVP_aes_128_ecb(),
+                              reinterpret_cast<const unsigned char*>(key.constData()), NULL) == 1 &&
+              EVP_CIPHER_CTX_set_padding(cipher, 0) == 1 &&
+              EVP_DecryptUpdate(cipher,
+                                reinterpret_cast<unsigned char*>(plaintext.data()),
+                                &plaintextLen,
+                                reinterpret_cast<const unsigned char*>(ciphertext.constData()),
+                                ciphertext.length()) == 1 &&
+              EVP_DecryptFinal_ex(cipher,
+                                  reinterpret_cast<unsigned char*>(plaintext.data()) + plaintextLen,
+                                  &finalLen) == 1 &&
+              plaintextLen >= 0 && finalLen >= 0 &&
+              plaintextLen + finalLen == ciphertext.size();
 
     EVP_CIPHER_CTX_free(cipher);
 
+    if (!ok) {
+        qWarning() << "Failed to decrypt pairing data";
+        return QByteArray();
+    }
+
+    plaintext.resize(plaintextLen + finalLen);
     return plaintext;
 }
 
@@ -247,7 +276,12 @@ NvPairingManager::saltPin(const QByteArray& salt, QString pin)
 NvPairingManager::PairState
 NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverCert)
 {
-    int serverMajorVersion = NvHTTP::parseQuad(appVersion).at(0);
+    const QVector<int> serverVersion = NvHTTP::parseQuad(appVersion);
+    if (serverVersion.isEmpty()) {
+        qCritical() << "Invalid or missing server application version";
+        return PairState::FAILED;
+    }
+    int serverMajorVersion = serverVersion.at(0);
     qInfo() << "Pairing with server generation:" << serverMajorVersion;
 
     QCryptographicHash::Algorithm hashAlgo;
@@ -272,15 +306,30 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
     QByteArray saltedPin = saltPin(salt, pin);
 
-    QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo).constData();
-    aesKey.truncate(16);
+    QByteArray aesKey = QCryptographicHash::hash(saltedPin, hashAlgo).left(16);
 
-    QString getCert = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
-                                                    "pair",
-                                                    "devicename=roth&updateState=1&phrase=getservercert&salt=" +
-                                                    salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
-                                                    0,
-                                                    NvHTTP::NVLL_NONE);
+    QString getCert;
+    try {
+        getCert = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
+                                                "pair",
+                                                "devicename=roth&updateState=1&phrase=getservercert&salt=" +
+                                                salt.toHex() + "&clientcert=" + IdentityManager::get()->getCertificate().toHex(),
+                                                INTERACTIVE_PAIRING_TIMEOUT_MS,
+                                                NvHTTP::NVLL_NONE);
+    } catch (const QtNetworkReplyException& e) {
+        qWarning() << "Pairing getservercert failed:" << e.toQString()
+                   << "- sending unpair";
+        try {
+            m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr,
+                                          REQUEST_TIMEOUT_MS);
+        } catch (const std::exception& unpairError) {
+            qWarning() << "Failed to send unpair after getservercert failure:"
+                       << unpairError.what();
+        } catch (...) {
+            qWarning() << "Failed to send unpair after getservercert failure";
+        }
+        throw;
+    }
     NvHTTP::verifyResponseStatus(getCert);
     if (NvHTTP::getXmlString(getCert, "paired") != "1")
     {
@@ -316,6 +365,11 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
         return PairState::FAILED;
     }
     QByteArray encryptedChallenge = encrypt(randomChallenge, aesKey);
+    if (encryptedChallenge.isEmpty()) {
+        qCritical() << "Failed to encrypt pairing challenge";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QString challengeXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
                                                          "pair",
                                                          "devicename=roth&updateState=1&clientchallenge=" +
@@ -331,7 +385,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     QByteArray encryptedChallengeResponse = NvHTTP::getXmlStringFromHex(challengeXml, "challengeresponse");
-    if (encryptedChallengeResponse.isEmpty()) {
+    if (encryptedChallengeResponse.isEmpty() || (encryptedChallengeResponse.size() % 16) != 0) {
         qCritical() << "Failed pairing at stage #2 (invalid challenge response)";
         m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
         return PairState::FAILED;
@@ -376,6 +430,11 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     QByteArray paddedHash = QCryptographicHash::hash(challengeResponse, hashAlgo);
     paddedHash.resize(32);
     QByteArray encryptedChallengeResponseHash = encrypt(paddedHash, aesKey);
+    if (encryptedChallengeResponseHash.isEmpty()) {
+        qCritical() << "Failed pairing at stage #3 (challenge response encryption failed)";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QString respXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
                                                     "pair",
                                                     "devicename=roth&updateState=1&serverchallengeresp=" +

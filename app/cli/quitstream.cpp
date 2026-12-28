@@ -82,7 +82,18 @@ public:
                 if (event.computer->pairState == NvComputer::PS_PAIRED) {
                     m_State = StateQuitApp;
                     emit q->quittingApp();
-                    m_ComputerManager->quitRunningApp(event.computer);
+
+                    int runningAppId;
+                    {
+                        QReadLocker lock(&event.computer->lock);
+                        runningAppId = event.computer->currentGameId;
+                    }
+                    m_QuitRequestId = m_ComputerManager->quitRunningApp(event.computer, runningAppId);
+                    if (m_QuitRequestId == 0) {
+                        m_State = StateFailure;
+                        emit q->failed(QObject::tr("Quitting app failed, reason: the quit request could not be started."));
+                        return;
+                    }
                 } else {
                     m_State = StateFailure;
                     QString msg = QObject::tr("Computer %1 has not been paired. "
@@ -111,6 +122,7 @@ public:
     QString m_ComputerName;
     ComputerSeeker *m_ComputerSeeker;
     State m_State;
+    int m_QuitRequestId = 0;
     QTimer *m_TimeoutTimer;
 };
 
@@ -160,9 +172,12 @@ void Launcher::onComputerSeekTimeout()
     d->handleEvent(event);
 }
 
-void Launcher::onQuitAppCompleted(QVariant error)
+void Launcher::onQuitAppCompleted(int requestId, QVariant error)
 {
     Q_D(Launcher);
+    if (requestId != d->m_QuitRequestId) {
+        return;
+    }
     Event event(Event::AppQuitCompleted);
     event.errorMessage = error.toString();
     d->handleEvent(event);

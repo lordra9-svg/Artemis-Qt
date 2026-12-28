@@ -7,6 +7,7 @@
 #define SER_APPCOLLECTOR "appcollector"
 #define SER_HIDDEN "hidden"
 #define SER_DIRECTLAUNCH "directlaunch"
+#define SER_DIRECTLAUNCHGAP "directlaunchgap"
 
 NvApp::NvApp(QSettings& settings)
 {
@@ -17,6 +18,7 @@ NvApp::NvApp(QSettings& settings)
     isAppCollectorGame = settings.value(SER_APPCOLLECTOR).toBool();
     hidden = settings.value(SER_HIDDEN).toBool();
     directLaunch = settings.value(SER_DIRECTLAUNCH).toBool();
+    directLaunchContinuityBroken = settings.value(SER_DIRECTLAUNCHGAP, false).toBool();
 }
 
 void NvApp::serialize(QSettings& settings) const
@@ -28,4 +30,5 @@ void NvApp::serialize(QSettings& settings) const
     settings.setValue(SER_APPCOLLECTOR, isAppCollectorGame);
     settings.setValue(SER_HIDDEN, hidden);
     settings.setValue(SER_DIRECTLAUNCH, directLaunch);
+    settings.setValue(SER_DIRECTLAUNCHGAP, directLaunchContinuityBroken);
 }

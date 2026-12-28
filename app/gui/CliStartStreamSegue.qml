@@ -68,7 +68,7 @@ Item {
         id: errorDialog
 
         onClosed: {
-            Qt.quit();
+            Qt.exit(1);
         }
     }
 
@@ -80,7 +80,11 @@ Item {
 
         function quitApp() {
             var component = Qt.createComponent("QuitSegue.qml")
-            var params = {"appName": appName, "quitRunningAppFn": function() { launcher.quitRunningApp() }}
+            var params = {
+                "appName": appName,
+                "quitRunningAppFn": function() { return launcher.quitRunningApp() },
+                "quitResultFn": function(requestId) { return launcher.getQuitResult(requestId) }
+            }
             stackView.push(component.createObject(stackView, params))
         }
 

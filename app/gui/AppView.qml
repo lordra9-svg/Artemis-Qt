@@ -26,6 +26,24 @@ CenteredGridView {
         stackView.pop()
     }
 
+    function launchDirectLaunchApp()
+    {
+        if (!activated || showGames || showHiddenGames || appModel.isShuttingDown()) {
+            return
+        }
+
+        // Check if there's a direct launch app
+        var directLaunchAppIndex = appModel.getDirectLaunchAppIndex()
+        if (directLaunchAppIndex >= 0) {
+            // Start the direct launch app if nothing else is running
+            currentIndex = directLaunchAppIndex
+            if (currentItem.launchOrResumeSelectedApp(false)) {
+                // Set showGames so we will not loop when the stream ends
+                showGames = true
+            }
+        }
+    }
+
     Component.onCompleted: {
         // Don't show any highlighted item until interacting with them.
         // We do this here instead of onActivated to avoid losing the user's
@@ -35,6 +53,7 @@ CenteredGridView {
 
     StackView.onActivated: {
         appModel.computerLost.connect(computerLost)
+        appModel.appListVerificationCompleted.connect(launchDirectLaunchApp)
         activated = true
 
         // Highlight the first item if a gamepad is connected
@@ -42,22 +61,12 @@ CenteredGridView {
             currentIndex = 0
         }
 
-        if (!showGames && !showHiddenGames) {
-            // Check if there's a direct launch app
-            var directLaunchAppIndex = model.getDirectLaunchAppIndex();
-            if (directLaunchAppIndex >= 0) {
-                // Start the direct launch app if nothing else is running
-                currentIndex = directLaunchAppIndex
-                currentItem.launchOrResumeSelectedApp(false)
-
-                // Set showGames so we will not loop when the stream ends
-                showGames = true
-            }
-        }
+        launchDirectLaunchApp()
     }
 
     StackView.onDeactivating: {
         appModel.computerLost.disconnect(computerLost)
+        appModel.appListVerificationCompleted.disconnect(launchDirectLaunchApp)
         activated = false
     }
 
@@ -209,26 +218,46 @@ CenteredGridView {
 
         function launchOrResumeSelectedApp(quitExistingApp)
         {
+            if (appModel.isShuttingDown()) {
+                return false
+            }
+            if (!appModel.isAppListComplete()) {
+                preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                preferenceRejectedDialog.open()
+                return false
+            }
+
             var runningId = appModel.getRunningAppId()
             if (runningId !== 0 && runningId !== model.appid) {
                 if (quitExistingApp) {
                     quitAppDialog.appName = appModel.getRunningAppName()
+                    quitAppDialog.runningAppId = runningId
+                    quitAppDialog.runningAppUuid = appModel.getRunningAppUuid()
                     quitAppDialog.segueToStream = true
                     quitAppDialog.nextAppName = model.name
-                    quitAppDialog.nextAppIndex = index
+                    quitAppDialog.nextAppId = model.appid
+                    quitAppDialog.nextAppUuid = model.appUuid
                     quitAppDialog.open()
                 }
 
-                return
+                return true
+            }
+
+            var session = appModel.createSessionForApp(index, !quitExistingApp)
+            if (!session) {
+                preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                preferenceRejectedDialog.open()
+                return false
             }
 
             var component = Qt.createComponent("StreamSegue.qml")
             var segue = component.createObject(stackView, {
                                                    "appName": model.name,
-                                                   "session": appModel.createSessionForApp(index),
+                                                   "session": session,
                                                    "isResume": runningId === model.appid
                                                })
             stackView.push(segue)
+            return true
         }
 
         onClicked: {
@@ -289,7 +318,12 @@ CenteredGridView {
 
         function doQuitGame() {
             quitAppDialog.appName = appModel.getRunningAppName()
+            quitAppDialog.runningAppId = appModel.getRunningAppId()
+            quitAppDialog.runningAppUuid = appModel.getRunningAppUuid()
             quitAppDialog.segueToStream = false
+            quitAppDialog.nextAppName = ""
+            quitAppDialog.nextAppId = 0
+            quitAppDialog.nextAppUuid = ""
             quitAppDialog.open()
         }
 
@@ -314,7 +348,13 @@ CenteredGridView {
                     checkable: true
                     checked: model.directLaunch
                     text: qsTr("Direct Launch")
-                    onTriggered: appModel.setAppDirectLaunch(model.index, !model.directLaunch)
+                    onTriggered: {
+                        if (!appModel.setAppDirectLaunch(model.index, !model.directLaunch)) {
+                            checked = Qt.binding(function() { return model.directLaunch })
+                            preferenceRejectedDialog.text = qsTr("Unable to change Direct Launch for %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                            preferenceRejectedDialog.open()
+                        }
+                    }
                     enabled: !model.hidden
 
                     ToolTip.text: qsTr("Launch this app immediately when the host is selected, bypassing the app selection grid.")
@@ -327,7 +367,13 @@ CenteredGridView {
                     checkable: true
                     checked: model.hidden
                     text: qsTr("Hide Game")
-                    onTriggered: appModel.setAppHidden(model.index, !model.hidden)
+                    onTriggered: {
+                        if (!appModel.setAppHidden(model.index, !model.hidden)) {
+                            checked = Qt.binding(function() { return model.hidden })
+                            preferenceRejectedDialog.text = qsTr("Unable to change Hide Game for %1 because the app list could not be verified. Please try again later.").arg(model.name)
+                            preferenceRejectedDialog.open()
+                        }
+                    }
                     enabled: model.hidden || (!model.running && !model.directLaunch)
 
                     ToolTip.text: qsTr("Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.").arg(qsTr("View All Apps"))
@@ -355,20 +401,43 @@ CenteredGridView {
     NavigableMessageDialog {
         id: quitAppDialog
         property string appName : ""
+        property int runningAppId : 0
+        property string runningAppUuid : ""
         property bool segueToStream : false
         property string nextAppName: ""
-        property int nextAppIndex: 0
+        property int nextAppId: 0
+        property string nextAppUuid: ""
         text:qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
         standardButtons: Dialog.Yes | Dialog.No
 
         function quitApp() {
+            var runningAppValid = segueToStream ?
+                        appModel.isRunningAppIdentity(runningAppId, runningAppUuid, appName) :
+                        appModel.canQuitRunningApp(runningAppId, runningAppUuid, appName)
+            if (!runningAppValid) {
+                preferenceRejectedDialog.text = qsTr("Unable to quit %1 because the running application changed. Please try again.").arg(appName)
+                preferenceRejectedDialog.open()
+                return
+            }
+
             var component = Qt.createComponent("QuitSegue.qml")
-            var params = {"appName": appName, "quitRunningAppFn": function() { appModel.quitRunningApp() }}
+            var expectedRunningAppId = runningAppId
+            var expectedRunningAppUuid = runningAppUuid
+            var expectedRunningAppName = appName
+            var params = {"appName": appName, "quitRunningAppFn": function() { return appModel.quitRunningApp(expectedRunningAppId) }}
             if (segueToStream) {
                 // Store the session and app name if we're going to stream after
                 // successfully quitting the old app.
+                var nextSession = appModel.createSessionForAppIdentity(nextAppId, nextAppUuid, nextAppName)
+                if (!nextSession) {
+                    preferenceRejectedDialog.text = qsTr("Unable to launch %1 because the application list changed. Please try again.").arg(nextAppName)
+                    preferenceRejectedDialog.open()
+                    return
+                }
                 params.nextAppName = nextAppName
-                params.nextSession = appModel.createSessionForApp(nextAppIndex)
+                params.nextSession = nextSession
+                params.quitRunningAppFn = function() { return appModel.quitRunningAppForSwitch(expectedRunningAppId, expectedRunningAppUuid, expectedRunningAppName) }
+                params.replacementSessionFn = function() { return appModel.reacquireSessionForAppIdentity(nextAppId, nextAppUuid, nextAppName) }
             }
             else {
                 params.nextAppName = null
@@ -379,6 +448,11 @@ CenteredGridView {
         }
 
         onAccepted: quitApp()
+    }
+
+    NavigableMessageDialog {
+        id: preferenceRejectedDialog
+        standardButtons: Dialog.Ok
     }
 
     ScrollBar.vertical: ScrollBar {}

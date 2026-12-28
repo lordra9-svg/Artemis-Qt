@@ -33,19 +33,20 @@ class GfeHttpResponseException : public std::exception
 public:
     GfeHttpResponseException(int statusCode, QString message) :
         m_StatusCode(statusCode),
-        m_StatusMessage(message)
+        m_StatusMessage(message),
+        m_StatusMessageUtf8(message.toUtf8())
     {
 
     }
 
     const char* what() const throw()
     {
-        return m_StatusMessage.toLatin1();
+        return m_StatusMessageUtf8.constData();
     }
 
     const char* getStatusMessage() const
     {
-        return m_StatusMessage.toLatin1();
+        return m_StatusMessageUtf8.constData();
     }
 
     int getStatusCode() const
@@ -61,6 +62,7 @@ public:
 private:
     int m_StatusCode;
     QString m_StatusMessage;
+    QByteArray m_StatusMessageUtf8;
 };
 
 class QtNetworkReplyException : public std::exception
@@ -68,19 +70,20 @@ class QtNetworkReplyException : public std::exception
 public:
     QtNetworkReplyException(QNetworkReply::NetworkError error, QString errorText) :
         m_Error(error),
-        m_ErrorText(errorText)
+        m_ErrorText(errorText),
+        m_ErrorTextUtf8(errorText.toUtf8())
     {
 
     }
 
     const char* what() const throw()
     {
-        return m_ErrorText.toLatin1();
+        return m_ErrorTextUtf8.constData();
     }
 
     const char* getErrorText() const
     {
-        return m_ErrorText.toLatin1();
+        return m_ErrorTextUtf8.constData();
     }
 
     QNetworkReply::NetworkError getError() const
@@ -96,6 +99,7 @@ public:
 private:
     QNetworkReply::NetworkError m_Error;
     QString m_ErrorText;
+    QByteArray m_ErrorTextUtf8;
 };
 
 class NvHTTP : public QObject
@@ -113,6 +117,8 @@ public:
 
     explicit NvHTTP(NvComputer* computer);
 
+    // Throws std::runtime_error if the server state is missing, unrecognized,
+    // or a busy state lacks a valid current game ID.
     static
     int
     getCurrentGame(QString serverInfo);
@@ -163,8 +169,27 @@ public:
     QVector<int>
     parseQuad(QString quad);
 
+    // Validates server-info/UUID and returns the host-reported running app
+    // ID (0 if idle) plus optional observation timestamp/generation.
+    int
+    getVerifiedRunningApp(quint64* verifiedRunningStateGeneration = nullptr,
+                          quint64* verifiedObservationTimestamp = nullptr);
+
+    // Validates server-info/UUID and returns whether the host currently
+    // reports the expected running numeric app ID. Same-ID successors cannot
+    // be distinguished because host server-info only exposes currentgame.
+    bool
+    isRunningApp(int appId);
+
+    // Verifies the host is idle using a fully validated server-info response
+    // and returns the idle boundary timestamp/generation.
+    bool
+    isHostIdle(quint64* verifiedRunningStateGeneration = nullptr,
+               quint64* verifiedIdleTimestamp = nullptr);
+
     void
-    quitApp();
+    quitApp(quint64* verifiedRunningStateGeneration = nullptr,
+            quint64* verifiedIdleTimestamp = nullptr);
 
     void
     startApp(QString verb,
@@ -178,8 +203,10 @@ public:
              bool persistGameControllersOnDisconnect,
              QString& rtspSessionUrl);
 
+    // Sets *complete to false if any app record was skipped as incomplete;
+    // a filtered catalog is non-authoritative for preference identity.
     QVector<NvApp>
-    getAppList();
+    getAppList(bool* complete = nullptr);
 
     QImage
     getBoxArt(int appId);
@@ -193,9 +220,11 @@ public:
 
     // Server command methods are now handled through LiSendExecServerCmd in the moonlight-common-c library
 
+    // Sets *complete to false if any display mode record was skipped as
+    // incomplete.
     static
     QVector<NvDisplayMode>
-    getDisplayModeList(QString serverInfo);
+    getDisplayModeList(QString serverInfo, bool* complete = nullptr);
 
     QUrl m_BaseUrlHttp;
     QUrl m_BaseUrlHttps;
@@ -213,4 +242,6 @@ private:
     NvAddress m_Address;
     QNetworkAccessManager m_Nam;
     QSslCertificate m_ServerCert;
+    QString m_ExpectedServerUuid;
+    NvComputer* m_Computer = nullptr;
 };

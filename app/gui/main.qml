@@ -12,6 +12,7 @@ import SdlGamepadKeyNavigation 1.0
 
 ApplicationWindow {
     property bool pollingActive: false
+    property bool cliStartStream: initialView === "qrc:/gui/CliStartStreamSegue.qml"
 
     // Set by SettingsView to force the back operation to pop all
     // pages except the initial view. This is required when doing
@@ -504,7 +505,12 @@ ApplicationWindow {
 
         onClosed: {
             if (quitAfter) {
-                Qt.quit()
+                if (window.cliStartStream) {
+                    Qt.exit(1)
+                }
+                else {
+                    Qt.quit()
+                }
             }
 
             // StreamSegue assumes its dialog will be re-created each time we
